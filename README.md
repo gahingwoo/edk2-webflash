@@ -20,7 +20,7 @@ and a Windows install without a USB stick, are in the desktop app
 
 The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 
-1. **Board**: LCKFB TaishanPi 3M, ArmSoM CM5-IO or Radxa ROCK 4D.
+1. **Board**: JLCLab (LCKFB) TaishanPi 3M, ArmSoM CM5-IO or Radxa ROCK 4D.
 2. **What to write**: one of the choices in the table below, and where the UEFI
    image comes from (see [Release channels](#release-channels)).
 3. **Review**: the page lists what will be written and where, and how to put
