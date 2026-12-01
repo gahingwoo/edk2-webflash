@@ -14,6 +14,8 @@ const M = {
   'page.lang.aria': ['Display language', '显示语言'],
   'step.board': ['Board', '开发板'],
   'step.firmware': ['What to write', '写入内容'],
+  'fw.windowsNote': ['This page writes the firmware and the other images listed here. To install Windows, or Windows and Armbian together, use {link}: it writes the firmware, the system and its drivers in one go, without a USB stick.',
+    '这个页面只写入固件和这里列出的其他镜像。要安装 Windows，或者 Windows 和 Armbian 双系统，请用 {link}：它一次写好固件、系统和驱动，不需要 U 盘。'],
   'step.write': ['Review', '确认'],
   'steps': ['Steps', '步骤'],
   'back': ['Back', '上一步'],
