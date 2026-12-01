@@ -187,6 +187,7 @@ $('channel-group').addEventListener('click', (e) => {
 });
 
 function renderTargets() {
+  $('windows-note').innerHTML = t('fw.windowsNote', { link: `<a href="https://github.com/gahingwoo/maskrom-studio/releases/latest">Maskrom Studio</a>` });
   const b = state.board;
   if (!b) return;
   $('firmware-lead').textContent = t('fw.lead', { storage: tr(b.storage), board: b.name });
