@@ -13,6 +13,8 @@
 // Resolves when the board has been told to reset; throws with a message for
 // the user otherwise. Nothing is written before the checks in prepare(),
 // checkDownload() and, for a write that keeps the settings, checkSettingsSlot().
+// Such a write is one `wl`, or for a FIT with parts after the settings, one
+// `wl` per range, the settings left out.
 import { t, tr } from './i18n.js?v=WASM_HASH';
 
 const SECTOR = 512;
@@ -42,69 +44,127 @@ export function prepare(board, target, blob) {
   return part;
 }
 
-// The images of the FIT at fitLba: name -> { at, size }, `at` in bytes from
-// the start of the image file, for external data (data-offset after the
-// header, or data-position from the start of the FIT).
+// The FIT at fitLba, read from its flattened device tree header:
+//   headerEnd   end of the header, in bytes from the start of the image file
+//   images      name -> { at, size } for the images with external data, `at`
+//               in bytes from the start of the image file (data-position from
+//               the start of the FIT, or data-offset after the header rounded
+//               up to 4 bytes)
+//   embedded    names of the images whose data is inside the header
+//   noData      names of the images with no data, or external data without
+//               a data-size
+// A header that cannot be walked to its end is refused.
 async function fitImages(blob, fitLba) {
   const fit = fitLba * SECTOR;
   const head = new DataView(await blob.slice(fit, fit + 64 * 1024).arrayBuffer());
   const refuse = (why) => new Error(t('flash.nothing', { why }));
+  const bad = () => refuse(t('flash.fitBad', { lba: fitLba }));
   if (head.byteLength < 40 || head.getUint32(0) !== 0xd00dfeed) throw refuse(t('flash.noFit', { lba: fitLba }));
   const total = head.getUint32(4), offStruct = head.getUint32(8), offStrings = head.getUint32(12);
   if (total > head.byteLength) throw refuse(t('flash.fitLarge'));
+  if (total < 40 || offStruct < 40 || offStruct >= total || offStrings > total || offStruct % 4) throw bad();
   const bytes = new Uint8Array(head.buffer, head.byteOffset, total);
-  const str = (o) => { let e = o; while (e < bytes.length && bytes[e]) e++; return new TextDecoder().decode(bytes.subarray(o, e)); };
+  const str = (o, end) => {
+    let e = o;
+    while (e < end && bytes[e]) e++;
+    if (e >= end) throw bad();
+    return new TextDecoder().decode(bytes.subarray(o, e));
+  };
   const path = [];
   const props = {};
-  for (let p = offStruct; p + 4 <= total;) {
+  let ended = false;
+  for (let p = offStruct; !ended;) {
+    if (p + 4 > total) throw bad();
     const tok = head.getUint32(p); p += 4;
-    if (tok === 1) { const name = str(p); path.push(name); p = (p + name.length + 1 + 3) & ~3; }
-    else if (tok === 2) path.pop();
-    else if (tok === 3) {
-      const len = head.getUint32(p), name = str(offStrings + head.getUint32(p + 4)); p += 8;
-      if (path.length === 3 && path[1] === 'images' && len === 4) (props[path[2]] ||= {})[name] = head.getUint32(p);
+    if (tok === 1) {
+      const name = str(p, total);
+      path.push(name);
+      if (path.length === 3 && path[1] === 'images') props[name] ||= {};
+      p = (p + new TextEncoder().encode(name).length + 1 + 3) & ~3;
+    } else if (tok === 2) {
+      if (!path.length) throw bad();
+      path.pop();
+    } else if (tok === 3) {
+      if (p + 8 > total) throw bad();
+      const len = head.getUint32(p), nameOff = head.getUint32(p + 4); p += 8;
+      if (p + len > total || offStrings + nameOff >= total) throw bad();
+      const name = str(offStrings + nameOff, total);
+      if (path.length === 3 && path[1] === 'images') {
+        const im = (props[path[2]] ||= {});
+        if (name === 'data') im.data = true;
+        else if (len === 4) im[name] = head.getUint32(p);
+      }
       p = (p + len + 3) & ~3;
-    } else if (tok === 4) continue;
-    else break;
+    } else if (tok === 4) {
+      continue;
+    } else if (tok === 9) {
+      if (path.length) throw bad();
+      ended = true;
+    } else {
+      throw bad();
+    }
   }
-  const images = {};
+  const images = {}, embedded = [], noData = [];
   for (const [name, v] of Object.entries(props)) {
     const at = v['data-position'] != null ? fit + v['data-position']
       : v['data-offset'] != null ? fit + ((total + 3) & ~3) + v['data-offset'] : null;
-    if (at != null) images[name] = { at, size: v['data-size'] ?? 0 };
+    if (at != null) {
+      if (v['data-size'] == null) noData.push(name);
+      images[name] = { at, size: v['data-size'] ?? 0 };
+    } else if (v.data) {
+      embedded.push(name);
+    } else {
+      noData.push(name);
+    }
   }
-  return { headerEnd: fit + total, images };
+  return { headerEnd: fit + total, images, embedded, noData };
 }
 
 // For a write that keeps the saved UEFI settings: check in the FIT of the
-// downloaded image that the settings start exactly where the write stops and
-// that nothing the board needs lies after that. A build with a different
+// downloaded image that the settings start exactly where target.slice stops
+// and that no other part of the FIT lies on them. A build with a different
 // layout would otherwise either cut the firmware short or write its empty
 // settings over the board's saved settings.
-//   { fitLba, nvdataLba }      edk2-rk3576: the FIT image "nvdata" is the settings slot
-//   { fitLba, fd, varsOffset, varsSize }
+//   { fitLba, nvdataLba }      edk2-rk3576: the FIT image "nvdata" is the settings slot,
+//                              the last thing in the FIT
+//   { fitLba, fitEndLba, fd, varsOffset, varsSize }
 //                              quartz64_uefi: the settings are the last varsSize bytes
-//                              of the UEFI firmware volume, the FIT image `fd`, from varsOffset
+//                              of the UEFI firmware volume, the FIT image `fd`, from
+//                              varsOffset; the FIT has to end before fitEndLba
+// Returns the parts of the image file the FIT needs after the settings, as
+// [{ start, end, lba }] (bytes of the file, sector on the storage): none when
+// everything comes before them, as in the release images.
 export async function checkSettingsSlot(blob, target, layout) {
   const refuse = (why) => new Error(t('flash.nothing', { why }));
-  const { headerEnd, images } = await fitImages(blob, layout.fitLba);
-  let start, want;
-  if (layout.fd) {
-    const fd = images[layout.fd];
-    if (!fd || fd.size !== layout.varsOffset + layout.varsSize) throw refuse(t('flash.noNvdata'));
-    start = fd.at + layout.varsOffset;
-    want = target.slice[1];
-    const after = Object.entries(images).find(([name, im]) => name !== layout.fd && im.at + im.size > start);
-    if (after || headerEnd > start) throw refuse(t('flash.afterVars', { name: after ? after[0] : 'FIT' }));
-  } else {
+  const { headerEnd, images, embedded, noData } = await fitImages(blob, layout.fitLba);
+  if (!layout.fd) {
     const nv = images.nvdata;
     if (!nv) throw refuse(t('flash.noNvdata'));
-    start = nv.at;
-    want = layout.nvdataLba * SECTOR;
+    const want = layout.nvdataLba * SECTOR;
+    if (nv.at !== want || target.slice[1] !== nv.at) throw refuse(t('flash.nvMoved', { at: nv.at, want }));
+    return [];
   }
-  if (start !== want || target.slice[1] !== start) {
-    throw refuse(t('flash.nvMoved', { at: start, want }));
+  if (noData.length) throw refuse(t('flash.fitNoData', { name: noData[0] }));
+  const fd = images[layout.fd];
+  if (!fd || fd.size !== layout.varsOffset + layout.varsSize) throw refuse(t('flash.noNvdata'));
+  const start = fd.at + layout.varsOffset, end = start + layout.varsSize;
+  if (start !== target.slice[1]) throw refuse(t('flash.nvMoved', { at: start, want: target.slice[1] }));
+  const fitStart = layout.fitLba * SECTOR, fitEnd = Math.min(layout.fitEndLba * SECTOR, Math.floor(blob.size / SECTOR) * SECTOR);
+  const parts = [['FIT', { at: fitStart, size: headerEnd - fitStart }], ...embedded.map((n) => [n, { at: fitStart, size: headerEnd - fitStart }]),
+    ...Object.entries(images).filter(([n]) => n !== layout.fd)];
+  const sectors = { from: start / SECTOR, to: end / SECTOR - 1 };
+  const after = [];
+  for (const [name, im] of parts) {
+    if (im.at < fitStart || im.at + im.size > fitEnd) {
+      throw refuse(t('flash.fitOutside', { name, from: layout.fitLba, to: fitEnd / SECTOR - 1 }));
+    }
+    if (im.size && im.at < end && im.at + im.size > start) throw refuse(t('flash.overVars', { name, ...sectors }));
+    if (im.size && im.at >= end) after.push(im);
   }
+  if (!after.length) return [];
+  const from = Math.floor(Math.min(...after.map((im) => im.at)) / SECTOR) * SECTOR;
+  const to = Math.ceil(Math.max(...after.map((im) => im.at + im.size)) / SECTOR) * SECTOR;
+  return [{ start: from, end: to, lba: target.lba + (from - target.slice[0]) / SECTOR }];
 }
 
 // The downloaded image is the one firmware.json describes: its size and
@@ -125,6 +185,7 @@ export async function checkDownload(blob, target) {
 export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
   let loaderMount = null;
   let fwMount = null;
+  const tailMounts = [];
   try {
     // Downloads start now and run while the user picks the device. A custom
     // file is a File handle already; it is read as it is written.
@@ -158,12 +219,17 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
       ui.log(`SHA-256 ${target.sha256}: OK`, 'dim');
     }
     const part = prepare(board, target, fwBlob);
-    if (target.keepsSettings) await checkSettingsSlot(fwBlob, target, target.keepsSettings);
+    // Parts of the FIT that lie after the saved settings, written on their own.
+    const tail = target.keepsSettings ? await checkSettingsSlot(fwBlob, target, target.keepsSettings) : [];
+    const writing = part.size + tail.reduce((n, r) => n + r.end - r.start, 0);
     ui.log(`Loader: ${(loaderBlob.size / 1024).toFixed(0)} KiB`);
-    ui.log(`Image: ${(fwBlob.size / 1048576).toFixed(1)} MiB` + (target.slice ? `, writing ${(part.size / 1048576).toFixed(1)} MiB of it` : ''));
+    ui.log(`Image: ${(fwBlob.size / 1048576).toFixed(1)} MiB` + (target.slice ? `, writing ${(writing / 1048576).toFixed(1)} MiB of it` : ''));
 
     loaderMount = await rk.mountBlob('loader.bin', loaderBlob);
     fwMount = await rk.mountBlob('firmware.img', part);
+    for (const [i, r] of tail.entries()) {
+      tailMounts.push({ lba: r.lba, mount: await rk.mountBlob(`firmware-${i + 2}.img`, fwBlob.slice(r.start, r.end)) });
+    }
 
     if (maskrom) {
       ui.status(t('status.loader'));
@@ -182,9 +248,14 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
     }
 
     ui.status(t('status.writing', { storage: tr(board.storage) }));
-    ui.log(`\n$ rkdeveloptool wl ${target.lba} firmware.img`);
-    const wl = await rk.run(['wl', String(target.lba), fwMount.path]);
-    if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+    // The parts after the settings first: the FIT header that points at
+    // them is in the main part, so the new layout only takes effect once
+    // everything it needs is on the storage.
+    for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
+      ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
+      const wl = await rk.run(['wl', String(lba), mount.path]);
+      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+    }
 
     ui.log('\n$ rkdeveloptool rd');
     await rk.run(['rd']);
@@ -192,5 +263,6 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
   } finally {
     if (loaderMount) await rk.umount(loaderMount).catch(() => {});
     if (fwMount) await rk.umount(fwMount).catch(() => {});
+    for (const { mount } of tailMounts) await rk.umount(mount).catch(() => {});
   }
 }

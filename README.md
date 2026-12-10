@@ -41,7 +41,7 @@ The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 | TaishanPi 3M | UEFI firmware, whole image | `TaishanPi3M-emmc-edk2-<ver>.img` to the eMMC, from sector 0 |
 | TaishanPi 3M | UEFI firmware, keep the partitions | sectors 64 to 43647 of the same image, to sector 64 |
 | TaishanPi 1M | UEFI firmware, whole image | `TAISHANPI-1M_EFI.img.gz` of quartz64_uefi, decompressed, to the eMMC, from sector 0 |
-| TaishanPi 1M | UEFI firmware, keep the partitions | sectors 64 to 26367 of the same image, to sector 64 |
+| TaishanPi 1M | UEFI firmware, keep the partitions | sectors 64 to 26367 of the same image, to sector 64, and any part of the FIT after sector 26623 to its own sector |
 | any | A file from this computer | the file, from sector 0 |
 
 The whole eMMC images carry a partition table, so they replace an installed
@@ -55,10 +55,17 @@ which uses the same range for its `rkdeveloptool` and `dd` commands. A file
 larger than the ROCK 4D's 16 MiB SPI NOR is refused.
 
 The TaishanPi 1M image (quartz64_uefi Makefile, target `sdcard`) is a 16 MiB
-GPT image: idblock from sector 64, FIT from sector 20480. Its UEFI settings are
-the last 128 KiB of the 2 MiB firmware volume at 1 MiB into the FIT, sectors
-26368 to 26623, and everything else in the FIT comes before them; the page
-checks that in the FIT before a write that keeps the partitions. The 1M uses
+GPT image: idblock from sector 64, FIT from sector 20480 in the `uboot`
+partition (to sector 30719). Its UEFI settings are the last 128 KiB of the
+2 MiB firmware volume at 1 MiB into the FIT, sectors 26368 to 26623. Before a
+write that keeps the partitions the page reads the FIT header and finds where
+every image's data lies. In the release images everything comes before the
+settings and the write is sectors 64 to 26367. A build whose mkimage places
+ATF, OP-TEE and the DTB after the settings (U-Boot's `mkimage -p`, as a local
+arm64 build does) also gets the sectors from the first to the last of those,
+written separately, so the settings are skipped. A FIT with data on the
+settings or outside its partition, or a header that cannot be read, is refused
+before anything is written. The 1M uses
 `rk356x_spl_loader_v1.21.113.bin` (rkbin, RK3568MINIALL.ini) and USB ID
 2207:350a; the RK3576 boards use `rk3576_spl_loader.bin` and 2207:350e.
 

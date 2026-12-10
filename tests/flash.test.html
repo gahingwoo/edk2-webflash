@@ -48,16 +48,27 @@ async function emmcImage(nvLba = 43648) {
   buf.set(fit(off), 16384 * 512);
   return new Blob([buf]);
 }
-// A FIT with external data at fixed positions, as quartz64_uefi builds it:
-// images = { name: [data-position, data-size] }.
-function fitAt(images) {
+// A FIT as quartz64_uefi builds it: images = { name: spec }, spec one of
+//   [data-position, data-size]        external data at a fixed place
+//   { offset, size }                  external data after the header (data-offset)
+//   { data: length }                  data inside the header
+//   {}                                no data at all
+// `cut` drops that many bytes of the structure block from its end (FDT_END first).
+function fitAt(images, { cut = 0 } = {}) {
   const enc = new TextEncoder();
-  const strings = enc.encode('data-position\0data-size\0');
+  const strings = enc.encode('data-position\0data-size\0data-offset\0data\0');
   const words = [];
   const node = (name) => { words.push(1); const b = enc.encode(name + '\0'); const pad = new Uint8Array((b.length + 3) & ~3); pad.set(b); for (let i = 0; i < pad.length; i += 4) words.push(new DataView(pad.buffer).getUint32(i)); };
   node(''); node('images');
-  for (const [name, [pos, size]] of Object.entries(images)) { node(name); words.push(3, 4, 0, pos, 3, 4, 14, size, 2); }
+  for (const [name, spec] of Object.entries(images)) {
+    node(name);
+    if (Array.isArray(spec)) words.push(3, 4, 0, spec[0], 3, 4, 14, spec[1]);
+    else if (spec.offset != null) words.push(3, 4, 24, spec.offset, 3, 4, 14, spec.size);
+    else if (spec.data != null) { words.push(3, spec.data, 36); for (let i = 0; i < (spec.data + 3) >> 2; i++) words.push(0x11111111); }
+    words.push(2);
+  }
   words.push(2, 2, 9);
+  words.length -= cut / 4;
   const offStruct = 40, offStrings = offStruct + words.length * 4, total = offStrings + strings.length;
   const buf = new Uint8Array(total), v = new DataView(buf.buffer);
   v.setUint32(0, 0xd00dfeed); v.setUint32(4, total); v.setUint32(8, offStruct); v.setUint32(12, offStrings); v.setUint32(16, 40);
@@ -70,11 +81,17 @@ function fitAt(images) {
 // volume "uboot" at 1 MiB into it. The release build (rkbin mkimage, then dd
 // of the volume at 1 MiB) puts ATF, OP-TEE and the DTB before the volume.
 const RKBIN_FIT = { uboot: [0x100000, 0x200000], 'atf-1': [0x800, 0x1a000], optee: [0x1a800, 0x719a8], fdt: [0x8c200, 0xe104] };
-// U-Boot's mkimage -p 0x100000 puts them after it, behind the UEFI settings.
+// v2.3-tspi1m.1 as released: the volume at data-position, the rest at
+// data-offset after the header (the sizes and offsets of that FIT).
+const RELEASE_FIT = { uboot: [0x100000, 0x200000], 'atf-1': { offset: 0, size: 0x1a000 }, 'atf-2': { offset: 0x1a000, size: 0x1e54 },
+  optee: { offset: 0x2f200, size: 0x719a8 }, fdt: { offset: 0xa0c00, size: 0xe104 } };
+// U-Boot's mkimage -p 0x100000 (a local arm64 build) puts them after the
+// volume, behind the UEFI settings: FIT bytes 0x300000 to 0x3aed04, image
+// sectors 26624 to 28022.
 const UBOOT_FIT = { uboot: [0x100000, 0x200000], 'atf-1': [0x300000, 0x1a000], optee: [0x32f200, 0x719a8], fdt: [0x3a0c00, 0xe104] };
-async function tspi1mImage(images = RKBIN_FIT) {
+async function tspi1mImage(images = RKBIN_FIT, opts) {
   const buf = new Uint8Array(await image(16 * MIB).arrayBuffer());
-  buf.set(fitAt(images), 20480 * 512);
+  buf.set(fitAt(images, opts), 20480 * 512);
   return new Blob([buf]);
 }
 async function firstSector(blob) { return new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0, true); }
@@ -218,7 +235,33 @@ const versions = { channels: {
   let threw = null;
   try { await checkSettingsSlot(img1m, keep, keep.keepsSettings); } catch (e) { threw = e; }
   ok(!threw, '1M: release layout, the UEFI settings start at sector 26368 where the write stops' + (threw ? ': ' + threw.message : ''));
-  await throws(async () => checkSettingsSlot(await tspi1mImage(UBOOT_FIT), keep, keep.keepsSettings), /atf-1 lies after the UEFI settings/, '1M: ATF after the settings is refused');
+  const tail = await checkSettingsSlot(await tspi1mImage(UBOOT_FIT), keep, keep.keepsSettings);
+  ok(JSON.stringify(tail) === JSON.stringify([{ start: 26624 * 512, end: 28023 * 512, lba: 26624 }]),
+    '1M: ATF, OP-TEE and DTB after the settings: also sectors 26624 to 28022: ' + JSON.stringify(tail));
+  const rel = await checkSettingsSlot(await tspi1mImage(RELEASE_FIT), keep, keep.keepsSettings);
+  ok(Array.isArray(rel) && rel.length === 0, '1M: release layout (data-offset after the header): nothing after the settings');
+  ok((await checkSettingsSlot(img1m, keep, keep.keepsSettings)).length === 0, '1M: data-position before the settings: nothing after them');
+  ok((await checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, script: { data: 6 } }), keep, keep.keepsSettings)).length === 0, '1M: an image with its data in the header is accepted');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, optee: [0x2f0000, 0x20000] }), keep, keep.keepsSettings),
+    /optee overlaps the UEFI settings, sectors 26368 to 26623/, '1M: OP-TEE on the settings is refused');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...UBOOT_FIT, 'atf-1': [0x2ff000, 0x1a000] }), keep, keep.keepsSettings),
+    /atf-1 overlaps the UEFI settings/, '1M: ATF that starts inside the settings and runs past them is refused');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...UBOOT_FIT, fdt: [0x500000, 0x1000] }), keep, keep.keepsSettings),
+    /fdt lies outside the FIT area, sectors 20480 to 30719/, '1M: a FIT that runs past its partition is refused');
+  await throws(async () => checkSettingsSlot(await tspi1mImage(RKBIN_FIT, { cut: 4 }), keep, keep.keepsSettings),
+    /FIT at sector 20480 is malformed/, '1M malformed FIT: no end token');
+  await throws(async () => checkSettingsSlot(await tspi1mImage(RKBIN_FIT, { cut: 12 }), keep, keep.keepsSettings),
+    /FIT at sector 20480 is malformed/, '1M malformed FIT: nodes not closed');
+  {
+    const buf = new Uint8Array(await (await tspi1mImage()).arrayBuffer());
+    new DataView(buf.buffer).setUint32(20480 * 512 + 8, 0x10000);
+    await throws(() => checkSettingsSlot(new Blob([buf]), keep, keep.keepsSettings), /FIT at sector 20480 is malformed/, '1M malformed FIT: structure offset past the header');
+    new DataView(buf.buffer).setUint32(20480 * 512 + 8, 40);
+    new DataView(buf.buffer).setUint32(20480 * 512 + 40, 7);
+    await throws(() => checkSettingsSlot(new Blob([buf]), keep, keep.keepsSettings), /FIT at sector 20480 is malformed/, '1M malformed FIT: unknown token');
+  }
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, fdt: {} }), keep, keep.keepsSettings),
+    /FIT image fdt has no data/, '1M malformed FIT: an image without data');
   await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, uboot: [0x100000, 0x180000] }), keep, keep.keepsSettings), /no nvdata/, '1M: a firmware volume of another size is refused');
   await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, uboot: [0x101000, 0x200000] }), keep, keep.keepsSettings), /cannot keep the settings/, '1M: a moved firmware volume is refused');
   await throws(() => checkSettingsSlot(image(16 * MIB), keep, keep.keepsSettings), /no FIT at sector 20480/, '1M: an image without a FIT is refused');
@@ -237,6 +280,22 @@ const versions = { channels: {
   ok(urls[1] === `./tspi1m-emmc-edk2.img?v=${sha.slice(0, 16)}`, '1M write: the bundled raw image is fetched: ' + urls[1]);
   ok(f.filters.length === 2 && f.filters.every((x) => x[0].productId === 0x350a), '1M write: both device prompts ask for 2207:350a');
   ok(f.calls.includes('wl 64 /m/firmware.img/firmware.img') && f.mounted['firmware.img'].size === (26368 - 64) * 512, '1M write: sectors 64 to 26367 only, GPT and settings stay');
+  ok(f.calls.filter((c) => c.startsWith('wl')).length === 1 && !f.mounted['firmware-2.img'], '1M write, release layout: one wl, as before');
+
+  // A local arm64 build: ATF, OP-TEE and the DTB after the settings.
+  const imgArm = await tspi1mImage(UBOOT_FIT), shaArm = await sha256(imgArm);
+  const tArm = { ...t1, sha256: shaArm, size: imgArm.size };
+  const h = fakes();
+  await runFlash({ ...h, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : imgArm), board: m1, target: tArm });
+  ok(h.calls.join(' | ') === 'requestDevice | db /m/loader.bin/loader.bin | reconnect | requestDevice | wl 26624 /m/firmware-2.img/firmware-2.img | wl 64 /m/firmware.img/firmware.img | rd | umount /m/loader.bin | umount /m/firmware.img | umount /m/firmware-2.img',
+    '1M write, FIT after the settings: two ranges, the settings skipped: ' + h.calls.join(' | '));
+  ok(h.mounted['firmware.img'].size === (26368 - 64) * 512 && h.mounted['firmware-2.img'].size === (28023 - 26624) * 512 && await firstSector(h.mounted['firmware-2.img']) === 26624,
+    '1M write, FIT after the settings: sectors 64 to 26367 and 26624 to 28022');
+  const k = fakes();
+  const imgOver = await tspi1mImage({ ...RKBIN_FIT, optee: [0x2f0000, 0x20000] }), tOver = { ...t1, sha256: await sha256(imgOver) };
+  await throws(() => runFlash({ ...k, fetchBlob: async (u) => (u.includes('loader') ? new Blob([1]) : imgOver), board: m1, target: tOver }),
+    /overlaps the UEFI settings.*Nothing was written/, '1M write, FIT on the settings: refused');
+  ok(!k.calls.some((c) => c.startsWith('db') || c.startsWith('wl')), '1M write, FIT on the settings: nothing is sent to the board');
 
   const g = fakes();
   const gu = [];
@@ -253,6 +312,11 @@ const versions = { channels: {
   setLang('zh', false);
   ok(/未写入任何内容/.test((() => { try { prepare(cm5, cm5.targets[0], new Blob([])); } catch (e) { return e.message; } return ''; })()), 'Chinese: errors are in Chinese');
   ok(tr(tspi.targets[1].label) === 'UEFI 固件，保留分区' && t('channel.ci') === 'CI 构建', 'Chinese: board and page wording');
+  const m1 = boardById('tspi1m'), keep = m1.targets.find((x) => x.id === 'uefi-keep');
+  await throws(async () => checkSettingsSlot(await tspi1mImage(RKBIN_FIT, { cut: 4 }), keep, keep.keepsSettings),
+    /^扇区 20480 处的 FIT 已损坏.*未写入任何内容。$/, 'Chinese: a malformed FIT');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, optee: [0x2f0000, 0x20000] }), keep, keep.keepsSettings),
+    /optee 与 UEFI 设置（扇区 26368 到 26623）重叠/, 'Chinese: a FIT on the settings');
   setLang('en', false);
   ok(tr(tspi.targets[1].label) === 'UEFI firmware, keep the partitions', 'back to English');
 }

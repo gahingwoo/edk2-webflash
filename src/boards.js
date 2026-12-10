@@ -36,15 +36,18 @@ const NVDATA_LBA = 43648;
 const KEEP_SETTINGS = { fitLba: FIT_LBA, nvdataLba: NVDATA_LBA };
 
 // The TaishanPi 1M image of quartz64_uefi (its Makefile, target sdcard): a
-// 16 MiB GPT image, the idblock from sector 64, the FIT from sector 20480.
-// The FIT image "uboot" is the 2 MiB UEFI firmware volume at 1 MiB into the
-// FIT, sector 22528; its last 128 KiB, from 0x1e0000, hold the UEFI settings
+// 16 MiB GPT image, the idblock from sector 64, the FIT from sector 20480 in
+// the "uboot" partition, which ends before sector 30720. The FIT image
+// "uboot" is the 2 MiB UEFI firmware volume at 1 MiB into the FIT, sector
+// 22528; its last 128 KiB, from 0x1e0000, hold the UEFI settings
 // (Rk356x.fdf), which the firmware writes back to the eMMC at that place:
-// sectors 26368 to 26623. Everything else in the FIT comes before them, so a
-// write that keeps the settings is sectors 64 to 26367. flash.js checks this
-// against the FIT in the downloaded image.
+// sectors 26368 to 26623. A write that keeps the settings is sectors 64 to
+// 26367. In the release builds everything else in the FIT comes before the
+// settings; a build whose mkimage puts ATF, OP-TEE and the DTB after them
+// also gets the sectors those use. flash.js reads this from the FIT in the
+// downloaded image.
 const TSPI1M_VARS_LBA = 26368;
-const TSPI1M_KEEP = { fitLba: 20480, fd: 'uboot', varsOffset: 0x1e0000, varsSize: 0x20000 };
+const TSPI1M_KEEP = { fitLba: 20480, fitEndLba: 30720, fd: 'uboot', varsOffset: 0x1e0000, varsSize: 0x20000 };
 
 const RK3576 = { loader: 'rk3576_spl_loader.bin', usb: { vendorId: 0x2207, productId: 0x350e } };
 const RK3566 = { loader: 'rk356x_spl_loader_v1.21.113.bin', usb: { vendorId: 0x2207, productId: 0x350a } };
@@ -189,8 +192,8 @@ export const BOARDS = [
         id: 'uefi-keep', label: UEFI_KEEP, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img',
         slice: [64 * SECTOR, TSPI1M_VARS_LBA * SECTOR], lba: 64, keepsSettings: TSPI1M_KEEP,
         note: KEEP_NOTE,
-        erases: L('Sectors 64 to 26367 of the eMMC, the firmware, are rewritten. The partition table, the other partitions and the saved UEFI settings stay. Use this only on an eMMC that was set up with the whole image before.',
-          'eMMC 的扇区 64 到 26367（固件）会被重写。分区表、其他分区和已保存的 UEFI 设置保持不变。仅用于之前用完整镜像装过的 eMMC。'),
+        erases: L('Sectors 64 to 26367 of the eMMC, the firmware, are rewritten, and the part of the firmware an image puts after the UEFI settings, if any. The partition table, the other partitions and the saved UEFI settings stay. Use this only on an eMMC that was set up with the whole image before.',
+          'eMMC 的扇区 64 到 26367（固件）会被重写；如果镜像把部分固件放在 UEFI 设置之后，这部分也会被重写。分区表、其他分区和已保存的 UEFI 设置保持不变。仅用于之前用完整镜像装过的 eMMC。'),
         done: L('The board restarts into the new firmware.', '开发板重启进入新固件。'),
       },
     ],
