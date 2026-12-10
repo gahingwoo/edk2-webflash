@@ -295,7 +295,7 @@ function renderReview() {
     + (b.maskromLink ? `<a href="${esc(b.maskromLink.href)}" target="_blank" rel="noopener">${esc(tr(b.maskromLink.text))}</a>. ` : '');
   $('maskrom-more').innerHTML = link + t('maskrom.more', {
     zadig: '<a href="https://zadig.akeo.ie/">Zadig</a>',
-    docs: `<a href="https://edk2.gahingwoo.com/flash.html">${esc(t('maskrom.docs'))}</a>`,
+    docs: `<a href="https://edk2-rk3576.gahingwoo.com/flash.html">${esc(t('maskrom.docs'))}</a>`,
   });
   $('ack-block').hidden = state.targetId !== 'custom';
   $('ci-ack-block').hidden = !isCi;

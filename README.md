@@ -50,7 +50,7 @@ was set up with the whole image before. It stops at sector 43648, where the
 FIT's nvdata slot holds the saved UEFI settings; the image carries that slot
 empty, so writing it would reset them. Before writing, the page reads the FIT
 in the image and refuses the write if nvdata does not start there; the offsets are the ones in
-edk2-rk3576's [flashing page](https://edk2.gahingwoo.com/flash.html#updating-the-firmware-and-keeping-everything-else),
+edk2-rk3576's [flashing page](https://edk2-rk3576.gahingwoo.com/flash.html#updating-the-firmware-and-keeping-everything-else),
 which uses the same range for its `rkdeveloptool` and `dd` commands. A file
 larger than the ROCK 4D's 16 MiB SPI NOR is refused.
 
