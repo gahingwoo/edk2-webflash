@@ -1,6 +1,7 @@
 # edk2-webflash
 
-WebUSB flasher for [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576) UEFI on Rockchip RK3576.
+WebUSB flasher for EDK2 UEFI on Rockchip boards: [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576)
+on RK3576, and [quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/tree/taishanpi-1m) on the RK3566 TaishanPi 1M.
 It runs in the browser, with no app to install and no USB passthrough.
 It wraps [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) compiled to WASM with Emscripten.
 
@@ -20,7 +21,8 @@ and a Windows install without a USB stick, are in the desktop app
 
 The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 
-1. **Board**: JLCLab (LCKFB) TaishanPi 3M, ArmSoM CM5-IO or Radxa ROCK 4D.
+1. **Board**: JLCLab (LCKFB) TaishanPi 3M, JLCLab (LCKFB) TaishanPi 1M,
+   ArmSoM CM5-IO or Radxa ROCK 4D.
 2. **What to write**: one of the choices in the table below, and where the UEFI
    image comes from (see [Release channels](#release-channels)).
 3. **Review**: the page lists what will be written and where, and how to put
@@ -38,6 +40,8 @@ The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 | CM5-IO | Mainline U-Boot | `cm5io-sdcard-uboot.img` to the eMMC, from sector 0 |
 | TaishanPi 3M | UEFI firmware, whole image | `TaishanPi3M-emmc-edk2-<ver>.img` to the eMMC, from sector 0 |
 | TaishanPi 3M | UEFI firmware, keep the partitions | sectors 64 to 43647 of the same image, to sector 64 |
+| TaishanPi 1M | UEFI firmware, whole image | `TAISHANPI-1M_EFI.img.gz` of quartz64_uefi, decompressed, to the eMMC, from sector 0 |
+| TaishanPi 1M | UEFI firmware, keep the partitions | sectors 64 to 26367 of the same image, to sector 64 |
 | any | A file from this computer | the file, from sector 0 |
 
 The whole eMMC images carry a partition table, so they replace an installed
@@ -49,6 +53,14 @@ in the image and refuses the write if nvdata does not start there; the offsets a
 edk2-rk3576's [flashing page](https://edk2.gahingwoo.com/flash.html#updating-the-firmware-and-keeping-everything-else),
 which uses the same range for its `rkdeveloptool` and `dd` commands. A file
 larger than the ROCK 4D's 16 MiB SPI NOR is refused.
+
+The TaishanPi 1M image (quartz64_uefi Makefile, target `sdcard`) is a 16 MiB
+GPT image: idblock from sector 64, FIT from sector 20480. Its UEFI settings are
+the last 128 KiB of the 2 MiB firmware volume at 1 MiB into the FIT, sectors
+26368 to 26623, and everything else in the FIT comes before them; the page
+checks that in the FIT before a write that keeps the partitions. The 1M uses
+`rk356x_spl_loader_v1.21.113.bin` (rkbin, RK3568MINIALL.ini) and USB ID
+2207:350a; the RK3576 boards use `rk3576_spl_loader.bin` and 2207:350e.
 
 ### Release channels
 
@@ -95,7 +107,7 @@ src/worker.js         Dedicated Worker: WASM host, WORKERFS mount manager
 src/theme.js          light or dark from localStorage.theme, else the system
 assets/app.css        page CSS on top of PatternFly
 assets/patternfly/    the PatternFly parts the page uses, built by build.sh
-scripts/bundle-firmware.py   downloads the images of the three channels at deploy time
+scripts/bundle-firmware.py   downloads the UEFI images at deploy time
 tests/flash.test.html browser tests of src/flash.js against fakes
 tests/browser.py      runs those tests in headless Chrome (CI), or takes a screenshot
 tests/test_bundle.py  tests of the bundler's channel choice
@@ -105,6 +117,8 @@ dist/                 CI-built artefacts (not in tree)
 rock4d-spi-edk2.img   CI-bundled from the latest edk2-rk3576 release (not in tree)
 cm5io-emmc-edk2.img
 tspi3m-emmc-edk2.img
+tspi1m-emmc-edk2.img  CI-bundled from quartz64_uefi, decompressed (not in tree)
+rk3576_spl_loader.bin, rk356x_spl_loader_v1.21.113.bin   the MaskROM loaders
 prerelease/*.img      the same names, when the Pre-release channel is a different release
 ci/*.img              the same names, from the rolling ci release
 firmware.json         per channel: the release, its commit for CI, and each
@@ -116,7 +130,7 @@ CMakeLists.wasm.txt   WASM build definition
 The write sequence (MaskROM path):
 
 ```
-1. Fetch rk3576_spl_loader.bin and the board's image in parallel, same origin
+1. Fetch the board's loader and image in parallel, same origin
 2. requestDevice(): the user selects the MaskROM-mode device
 3. Await the downloads, check the image's size and SHA-256 against
    firmware.json, cut the part to write if the choice writes a part,
@@ -163,7 +177,11 @@ the live `firmware.json`, and rebuilds the site when a release was published or
 the `ci` release was replaced. A new build therefore reaches the site within
 about an hour, or at once with a manual run of the workflow. If the
 Pre-release or CI channel cannot be bundled, it is left out and the page shows
-it as unavailable; the Release channel failing stops the deploy.
+it as unavailable; the Release channel failing stops the deploy. The
+TaishanPi 1M image is the newest gahingwoo/quartz64_uefi release with
+`TAISHANPI-1M_EFI.img.gz`, stored decompressed so the page checks and slices
+the bytes it writes; if it cannot be bundled, the 1M is left out and the rest
+deploys.
 
 
 ## License

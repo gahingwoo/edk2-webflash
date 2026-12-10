@@ -7,7 +7,7 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter } from '../src/flash.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -48,20 +48,51 @@ async function emmcImage(nvLba = 43648) {
   buf.set(fit(off), 16384 * 512);
   return new Blob([buf]);
 }
+// A FIT with external data at fixed positions, as quartz64_uefi builds it:
+// images = { name: [data-position, data-size] }.
+function fitAt(images) {
+  const enc = new TextEncoder();
+  const strings = enc.encode('data-position\0data-size\0');
+  const words = [];
+  const node = (name) => { words.push(1); const b = enc.encode(name + '\0'); const pad = new Uint8Array((b.length + 3) & ~3); pad.set(b); for (let i = 0; i < pad.length; i += 4) words.push(new DataView(pad.buffer).getUint32(i)); };
+  node(''); node('images');
+  for (const [name, [pos, size]] of Object.entries(images)) { node(name); words.push(3, 4, 0, pos, 3, 4, 14, size, 2); }
+  words.push(2, 2, 9);
+  const offStruct = 40, offStrings = offStruct + words.length * 4, total = offStrings + strings.length;
+  const buf = new Uint8Array(total), v = new DataView(buf.buffer);
+  v.setUint32(0, 0xd00dfeed); v.setUint32(4, total); v.setUint32(8, offStruct); v.setUint32(12, offStrings); v.setUint32(16, 40);
+  v.setUint32(20, 17); v.setUint32(24, 16); v.setUint32(32, strings.length); v.setUint32(36, words.length * 4);
+  words.forEach((w, i) => v.setUint32(offStruct + i * 4, w));
+  buf.set(strings, offStrings);
+  return buf;
+}
+// The TaishanPi 1M image: 16 MiB, FIT at sector 20480 with the 2 MiB UEFI
+// volume "uboot" at 1 MiB into it. The release build (rkbin mkimage, then dd
+// of the volume at 1 MiB) puts ATF, OP-TEE and the DTB before the volume.
+const RKBIN_FIT = { uboot: [0x100000, 0x200000], 'atf-1': [0x800, 0x1a000], optee: [0x1a800, 0x719a8], fdt: [0x8c200, 0xe104] };
+// U-Boot's mkimage -p 0x100000 puts them after it, behind the UEFI settings.
+const UBOOT_FIT = { uboot: [0x100000, 0x200000], 'atf-1': [0x300000, 0x1a000], optee: [0x32f200, 0x719a8], fdt: [0x3a0c00, 0xe104] };
+async function tspi1mImage(images = RKBIN_FIT) {
+  const buf = new Uint8Array(await image(16 * MIB).arrayBuffer());
+  buf.set(fitAt(images), 20480 * 512);
+  return new Blob([buf]);
+}
 async function firstSector(blob) { return new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0, true); }
 
 function fakes({ serial = '', dbExit = 0, wlExit = 0 } = {}) {
   const calls = [], mounted = {};
-  return {
+  const f = {
     calls, mounted,
     rk: {
       mountBlob: async (name, blob) => { mounted[name] = blob; return { dir: '/m/' + name, path: '/m/' + name + '/' + name }; },
       umount: async ({ dir }) => { calls.push('umount ' + dir); },
       run: async (args) => { calls.push(args.join(' ')); return { exitCode: args[0] === 'db' ? dbExit : args[0] === 'wl' ? wlExit : 0 }; },
     },
-    usb: { requestDevice: async () => { calls.push('requestDevice'); return { serialNumber: serial, productId: 0x350e, productName: '' }; } },
+    filters: [],
+    usb: { requestDevice: async (o) => { calls.push('requestDevice'); f.filters.push(o.filters); return { serialNumber: serial, productId: o.filters[0].productId, productName: '' }; } },
     ui: { status() {}, log() {}, progress() {}, reconnect: async (request) => { calls.push('reconnect'); await request(); } },
   };
+  return f;
 }
 
 const tspi = boardById('tspi3m'), cm5 = boardById('cm5io'), rock = boardById('rock4d');
@@ -172,6 +203,50 @@ const versions = { channels: {
   await throws(() => runFlash({ ...g, fetchBlob: async (u) => (u.includes('loader') ? new Blob([1]) : emmcImage(43648).then((b) => new Blob([b, new Uint8Array(1)]))), board: tspi, target: ci }),
     /should be/, 'a download that is not the described image stops the run');
   ok(!g.calls.some((c) => c.startsWith('db') || c.startsWith('wl')), 'a mismatching download: nothing is sent to the board');
+}
+// TaishanPi 1M (RK3566, quartz64_uefi)
+{
+  const m1 = boardById('tspi1m');
+  const keep = m1.targets.find((x) => x.id === 'uefi-keep'), whole = m1.targets.find((x) => x.id === 'uefi');
+  const img1m = await tspi1mImage();
+  ok(m1.soc === 'RK3566' && m1.loader === 'rk356x_spl_loader_v1.21.113.bin' && m1.usb.vendorId === 0x2207 && m1.usb.productId === 0x350a, '1M: RK3566 loader and USB ID 2207:350a');
+  ok(BOARDS.filter((b) => b.id !== 'tspi1m').every((b) => b.loader === 'rk3576_spl_loader.bin' && b.usb.productId === 0x350e), 'RK3576 boards: RK3576 loader and USB ID 2207:350e');
+  ok(JSON.stringify(usbFilter(m1)) === '[{"vendorId":8711,"productId":13578}]', '1M: the device prompt lists 2207:350a only');
+  ok(whole.lba === 0 && !whole.slice && prepare(m1, whole, img1m).size === 16 * MIB, '1M whole image: 16 MiB from sector 0');
+  const part = prepare(m1, keep, img1m);
+  ok(keep.lba === 64 && part.size === (26368 - 64) * 512 && await firstSector(part) === 64, '1M keep the partitions: image sectors 64 to 26367, written at sector 64');
+  let threw = null;
+  try { await checkSettingsSlot(img1m, keep, keep.keepsSettings); } catch (e) { threw = e; }
+  ok(!threw, '1M: release layout, the UEFI settings start at sector 26368 where the write stops' + (threw ? ': ' + threw.message : ''));
+  await throws(async () => checkSettingsSlot(await tspi1mImage(UBOOT_FIT), keep, keep.keepsSettings), /atf-1 lies after the UEFI settings/, '1M: ATF after the settings is refused');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, uboot: [0x100000, 0x180000] }), keep, keep.keepsSettings), /no nvdata/, '1M: a firmware volume of another size is refused');
+  await throws(async () => checkSettingsSlot(await tspi1mImage({ ...RKBIN_FIT, uboot: [0x101000, 0x200000] }), keep, keep.keepsSettings), /cannot keep the settings/, '1M: a moved firmware volume is refused');
+  await throws(() => checkSettingsSlot(image(16 * MIB), keep, keep.keepsSettings), /no FIT at sector 20480/, '1M: an image without a FIT is refused');
+
+  const sha = await sha256(img1m);
+  const v = { channels: versions.channels, boards: { tspi1m: { repo: 'gahingwoo/quartz64_uefi', tag: 'v2.3-tspi1m.1', image: { version: 'v2.3-tspi1m.1', file: 'tspi1m-emmc-edk2.img', size: img1m.size, sha256: sha } } } };
+  ok(channelImage(v, 'stable', 'tspi1m').version === 'v2.3-tspi1m.1' && channelImage(v, 'ci', 'tspi1m') === channelImage(v, 'stable', 'tspi1m'), '1M: the same quartz64_uefi image in every channel');
+  ok(channelImage(versions, 'stable', 'tspi1m') === null, '1M: no image when firmware.json has none');
+  ok(channelImage(v, 'ci', 'tspi3m').version === 'ci-cbbb844', 'RK3576 boards keep their channels');
+  const t1 = withImage(keep, channelImage(v, 'ci', 'tspi1m'), null);
+
+  const f = fakes();
+  const urls = [];
+  await runFlash({ ...f, fetchBlob: async (u) => { urls.push(u); return u.includes('loader') ? new Blob([new Uint8Array(1000)]) : img1m; }, board: m1, target: t1 });
+  ok(urls[0] === './rk356x_spl_loader_v1.21.113.bin', '1M write: the RK356x loader is sent: ' + urls[0]);
+  ok(urls[1] === `./tspi1m-emmc-edk2.img?v=${sha.slice(0, 16)}`, '1M write: the bundled raw image is fetched: ' + urls[1]);
+  ok(f.filters.length === 2 && f.filters.every((x) => x[0].productId === 0x350a), '1M write: both device prompts ask for 2207:350a');
+  ok(f.calls.includes('wl 64 /m/firmware.img/firmware.img') && f.mounted['firmware.img'].size === (26368 - 64) * 512, '1M write: sectors 64 to 26367 only, GPT and settings stay');
+
+  const g = fakes();
+  const gu = [];
+  await runFlash({ ...g, fetchBlob: async (u) => { gu.push(u); return fetchBlob(u); }, board: cm5, target: cm5.targets[0] });
+  ok(gu[0] === './rk3576_spl_loader.bin' && g.filters[0][0].productId === 0x350e, 'CM5-IO write: still the RK3576 loader and 2207:350e');
+
+  const texts = [];
+  const walk = (o) => { if (o && typeof o === 'object') { if ('en' in o && 'zh' in o) texts.push(o); else Object.values(o).forEach(walk); } };
+  walk(m1);
+  ok(texts.length >= 8 && texts.every((x) => x.en && x.zh && (x.en === "eMMC" || x.en !== x.zh)), `1M: every text has English and Chinese (${texts.length})`);
 }
 // Chinese
 {

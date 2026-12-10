@@ -16,8 +16,12 @@
 import { t, tr } from './i18n.js?v=WASM_HASH';
 
 const SECTOR = 512;
-const VENDOR_ROCKCHIP = 0x2207;
-export const LOADER = './rk3576_spl_loader.bin';
+
+// The loader `rkdeveloptool db` sends in MaskROM mode, and the USB ID the
+// board shows in MaskROM and loader mode, are the board's (boards.js).
+export function usbFilter(board) {
+  return [{ vendorId: board.usb.vendorId, productId: board.usb.productId }];
+}
 
 // The part of the image that goes on the storage, and the checks that can be
 // made before a device is involved.
@@ -38,36 +42,68 @@ export function prepare(board, target, blob) {
   return part;
 }
 
-// For a write that keeps the saved UEFI settings: find the "nvdata" image in
-// the FIT at fitLba and check that it starts exactly where the write stops.
-// A build with a different layout would otherwise either cut the firmware
-// short or write its empty settings slot over the board's saved settings.
-export async function checkSettingsSlot(blob, target, layout) {
-  const fit = layout.fitLba * SECTOR;
+// The images of the FIT at fitLba: name -> { at, size }, `at` in bytes from
+// the start of the image file, for external data (data-offset after the
+// header, or data-position from the start of the FIT).
+async function fitImages(blob, fitLba) {
+  const fit = fitLba * SECTOR;
   const head = new DataView(await blob.slice(fit, fit + 64 * 1024).arrayBuffer());
   const refuse = (why) => new Error(t('flash.nothing', { why }));
-  if (head.byteLength < 40 || head.getUint32(0) !== 0xd00dfeed) throw refuse(t('flash.noFit', { lba: layout.fitLba }));
+  if (head.byteLength < 40 || head.getUint32(0) !== 0xd00dfeed) throw refuse(t('flash.noFit', { lba: fitLba }));
   const total = head.getUint32(4), offStruct = head.getUint32(8), offStrings = head.getUint32(12);
   if (total > head.byteLength) throw refuse(t('flash.fitLarge'));
   const bytes = new Uint8Array(head.buffer, head.byteOffset, total);
   const str = (o) => { let e = o; while (e < bytes.length && bytes[e]) e++; return new TextDecoder().decode(bytes.subarray(o, e)); };
   const path = [];
-  let nvOffset = null;
+  const props = {};
   for (let p = offStruct; p + 4 <= total;) {
     const tok = head.getUint32(p); p += 4;
     if (tok === 1) { const name = str(p); path.push(name); p = (p + name.length + 1 + 3) & ~3; }
     else if (tok === 2) path.pop();
     else if (tok === 3) {
       const len = head.getUint32(p), name = str(offStrings + head.getUint32(p + 4)); p += 8;
-      if (path.join('/') === '/images/nvdata' && name === 'data-offset' && len === 4) nvOffset = head.getUint32(p);
+      if (path.length === 3 && path[1] === 'images' && len === 4) (props[path[2]] ||= {})[name] = head.getUint32(p);
       p = (p + len + 3) & ~3;
     } else if (tok === 4) continue;
     else break;
   }
-  if (nvOffset === null) throw refuse(t('flash.noNvdata'));
-  const nvdata = fit + ((total + 3) & ~3) + nvOffset;
-  if (nvdata !== layout.nvdataLba * SECTOR || target.slice[1] !== nvdata) {
-    throw refuse(t('flash.nvMoved', { at: nvdata, want: layout.nvdataLba * SECTOR }));
+  const images = {};
+  for (const [name, v] of Object.entries(props)) {
+    const at = v['data-position'] != null ? fit + v['data-position']
+      : v['data-offset'] != null ? fit + ((total + 3) & ~3) + v['data-offset'] : null;
+    if (at != null) images[name] = { at, size: v['data-size'] ?? 0 };
+  }
+  return { headerEnd: fit + total, images };
+}
+
+// For a write that keeps the saved UEFI settings: check in the FIT of the
+// downloaded image that the settings start exactly where the write stops and
+// that nothing the board needs lies after that. A build with a different
+// layout would otherwise either cut the firmware short or write its empty
+// settings over the board's saved settings.
+//   { fitLba, nvdataLba }      edk2-rk3576: the FIT image "nvdata" is the settings slot
+//   { fitLba, fd, varsOffset, varsSize }
+//                              quartz64_uefi: the settings are the last varsSize bytes
+//                              of the UEFI firmware volume, the FIT image `fd`, from varsOffset
+export async function checkSettingsSlot(blob, target, layout) {
+  const refuse = (why) => new Error(t('flash.nothing', { why }));
+  const { headerEnd, images } = await fitImages(blob, layout.fitLba);
+  let start, want;
+  if (layout.fd) {
+    const fd = images[layout.fd];
+    if (!fd || fd.size !== layout.varsOffset + layout.varsSize) throw refuse(t('flash.noNvdata'));
+    start = fd.at + layout.varsOffset;
+    want = target.slice[1];
+    const after = Object.entries(images).find(([name, im]) => name !== layout.fd && im.at + im.size > start);
+    if (after || headerEnd > start) throw refuse(t('flash.afterVars', { name: after ? after[0] : 'FIT' }));
+  } else {
+    const nv = images.nvdata;
+    if (!nv) throw refuse(t('flash.noNvdata'));
+    start = nv.at;
+    want = layout.nvdataLba * SECTOR;
+  }
+  if (start !== want || target.slice[1] !== start) {
+    throw refuse(t('flash.nvMoved', { at: start, want }));
   }
 }
 
@@ -92,8 +128,8 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
   try {
     // Downloads start now and run while the user picks the device. A custom
     // file is a File handle already; it is read as it is written.
-    ui.log(`Fetching ${LOADER.slice(2)}`, 'dim');
-    const loaderFetch = fetchBlob(LOADER);
+    ui.log(`Fetching ${board.loader}`, 'dim');
+    const loaderFetch = fetchBlob('./' + board.loader);
     let fwFetch;
     if (target.blob) {
       fwFetch = Promise.resolve(target.blob);
@@ -110,7 +146,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
     // requestDevice() has to run inside the click that started this, so
     // nothing is awaited before it.
     ui.status(t('status.choose'));
-    const device = await usb.requestDevice({ filters: [{ vendorId: VENDOR_ROCKCHIP }] });
+    const device = await usb.requestDevice({ filters: usbFilter(board) });
     const maskrom = !device.serialNumber;
     ui.log(`USB device: ${device.productName || 'Rockchip'} (PID 0x${device.productId.toString(16)}), ${maskrom ? 'MaskROM' : 'loader'} mode`);
 
@@ -139,7 +175,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
       // and a new requestDevice() needs a new click.
       ui.log('Loader sent. The board comes back as a new USB device.', 'dim');
       ui.status(t('status.again'));
-      await ui.reconnect(() => usb.requestDevice({ filters: [{ vendorId: VENDOR_ROCKCHIP }] }));
+      await ui.reconnect(() => usb.requestDevice({ filters: usbFilter(board) }));
       ui.log('Device chosen.', 'dim');
     } else {
       ui.log('The device is already in loader mode.', 'dim');

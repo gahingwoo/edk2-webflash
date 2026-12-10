@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Bundle the edk2-rk3576 UEFI images of three release channels into the site.
+"""Bundle the UEFI images into the site: the edk2-rk3576 images of three
+release channels, and the images of boards that have their own repository.
 
     python3 scripts/bundle-firmware.py SITE          download, check, write SITE/firmware.json
     python3 scripts/bundle-firmware.py --fingerprint print what the channels point at now
@@ -27,9 +28,17 @@ The stable channel must bundle completely or the script fails, as before. The
 other two are left out of firmware.json with a warning when they cannot be
 bundled, so a CI release being replaced at that moment does not stop a deploy.
 
+Boards from another repository (OTHER_BOARDS) have no channels: the newest
+release of that repository with the board's asset is used, under
+firmware.json "boards". Their asset is a gzip of the raw image; it is stored
+decompressed, so the page checks the SHA-256 of the very bytes it writes and
+can slice them without unpacking in the browser. A board that cannot be
+bundled is left out with a warning; it never stops the deploy.
+
 Needs only the Python standard library. GH_TOKEN, if set, is sent to the API.
 """
 import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -48,6 +57,12 @@ BOARDS = {
     'rock4d': ('ROCK4D-spi-edk2-', 'rock4d-spi-edk2.img'),
     'cm5io': ('CM5IO-emmc-edk2-', 'cm5io-emmc-edk2.img'),
     'tspi3m': ('TaishanPi3M-emmc-edk2-', 'tspi3m-emmc-edk2.img'),
+}
+# Boards whose firmware is not edk2-rk3576: board id -> (repository, asset
+# name, file name on the site, FIT sector). The asset is a gzip of the raw
+# image; the FIT sector is checked so a different layout is never served.
+OTHER_BOARDS = {
+    'tspi1m': ('gahingwoo/quartz64_uefi', 'TAISHANPI-1M_EFI.img.gz', 'tspi1m-emmc-edk2.img', 20480),
 }
 CHANNEL_DIR = {'stable': '', 'prerelease': 'prerelease/', 'ci': 'ci/'}
 # The photo of the TaishanPi 3M's MaskROM pads: a release download is sent as
@@ -158,8 +173,8 @@ def _request(url, accept='application/vnd.github+json'):
     return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300)
 
 
-def fetch_releases():
-    with _request(API) as r:
+def fetch_releases(repo=REPO):
+    with _request(f'https://api.github.com/repos/{repo}/releases?per_page=100') as r:
         return json.load(r)
 
 
@@ -171,6 +186,79 @@ def download(asset, dest):
             h.update(chunk)
             f.write(chunk)
     return h.hexdigest()
+
+
+# ── Boards from other repositories ───────────────────────────────────────────
+def pick_board_release(releases, asset_name):
+    """The newest release (by version, drafts never) that has asset_name."""
+    best = None
+    for r in releases:
+        if not isinstance(r, dict) or r.get('draft') or not isinstance(r.get('tag_name'), str):
+            continue
+        if not any(a.get('name') == asset_name for a in r.get('assets', [])):
+            continue
+        if best is None or compare_versions(_version(r), _version(best)) > 0:
+            best = r
+    return best
+
+
+def board_fingerprint(found):
+    """found: board id -> release or None (None also when the API failed)."""
+    return ';'.join(f"{b}={r['tag_name']}:{r['id']}" if r else f'{b}=' for b, r in found.items())
+
+
+def find_other_boards():
+    found = {}
+    for board, (repo, asset_name, _, _) in OTHER_BOARDS.items():
+        try:
+            found[board] = pick_board_release(fetch_releases(repo), asset_name)
+        except Exception as e:  # network, API: the other boards still deploy
+            print(f'{board}: cannot list {repo} releases ({e}); left out', file=sys.stderr)
+            found[board] = None
+    return found
+
+
+def check_layout(path, fit_lba):
+    """The raw image has a FIT (flattened device tree magic) at fit_lba."""
+    with open(path, 'rb') as f:
+        f.seek(fit_lba * 512)
+        if f.read(4) != b'\xd0\x0d\xfe\xed':
+            raise Refused(f'no FIT at sector {fit_lba}')
+
+
+def bundle_other_board(board, release, site, tmp):
+    repo, asset_name, site_name, fit_lba = OTHER_BOARDS[board]
+    asset = next(a for a in release['assets'] if a['name'] == asset_name)
+    gz = os.path.join(tmp, asset_name)
+    got = download(asset, gz)
+    # GitHub records a SHA-256 for every asset uploaded since mid 2025.
+    digest = (asset.get('digest') or '').lower()
+    if digest.startswith('sha256:') and digest[7:] != got:
+        raise Refused(f'{asset_name}: SHA-256 {got}, GitHub says {digest[7:]}')
+    raw = os.path.join(tmp, site_name)
+    h, size = hashlib.sha256(), 0
+    try:
+        # gzip checks its own CRC-32 and length at the end of the stream.
+        with gzip.open(gz, 'rb') as src, open(raw, 'wb') as dst:
+            while chunk := src.read(1 << 20):
+                h.update(chunk)
+                size += len(chunk)
+                dst.write(chunk)
+    except (OSError, EOFError) as e:
+        raise Refused(f'{asset_name}: {e}')
+    check_layout(raw, fit_lba)
+    shutil.move(raw, os.path.join(site, site_name))
+    sha = h.hexdigest()
+    print(f'  {board}: {repo} {release["tag_name"]} {asset_name} -> {site_name} ({size} bytes, {sha[:12]})')
+    return {
+        'repo': repo,
+        'tag': release['tag_name'],
+        'title': release.get('name') or release['tag_name'],
+        'url': release.get('html_url') or f"https://github.com/{repo}/releases/tag/{release['tag_name']}",
+        'published': release.get('published_at') or release.get('created_at'),
+        'prerelease': bool(release.get('prerelease')),
+        'image': {'version': release['tag_name'], 'file': site_name, 'size': size, 'sha256': sha},
+    }
 
 
 # ── Bundling ─────────────────────────────────────────────────────────────────
@@ -232,14 +320,18 @@ def describe(channel, release, images):
 
 def main(argv):
     releases = fetch_releases()
+    others = find_other_boards()
+    # The other boards first, so the edk2-rk3576 "ci=" part stays last: the
+    # deploy workflow's hourly check reads it from the end.
+    fp = board_fingerprint(others) + ';' + fingerprint(releases)
     if argv[1:] == ['--fingerprint']:
-        print(fingerprint(releases))
+        print(fp)
         return 0
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
     site = argv[1]
-    out = {'channels': {}, 'fingerprint': fingerprint(releases),
+    out = {'channels': {}, 'boards': {}, 'fingerprint': fp,
            'bundled': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     with tempfile.TemporaryDirectory() as tmp:
         for c in CHANNELS:
@@ -266,6 +358,14 @@ def main(argv):
                 print(f'{c}: {e}; left out', file=sys.stderr)
                 continue
             out['channels'][c] = describe(c, r, images)
+        for board, r in others.items():
+            if not r:
+                print(f'{board}: no release with {OTHER_BOARDS[board][1]}, left out', file=sys.stderr)
+                continue
+            try:
+                out['boards'][board] = bundle_other_board(board, r, site, tmp)
+            except Exception as e:  # never stops the deploy of the other boards
+                print(f'{board}: {e}; left out', file=sys.stderr)
     st = out['channels']['stable']
     # The keys the page read before there were channels, for a page still cached.
     out['release'] = st['tag']

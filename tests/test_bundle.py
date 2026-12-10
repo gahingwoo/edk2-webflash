@@ -1,8 +1,13 @@
 """Tests of the channel choice in scripts/bundle-firmware.py.
     python3 -m unittest discover -s tests
 """
+import gzip
+import hashlib
 import importlib.util
+import json
 import os
+import shutil
+import tempfile
 import unittest
 
 _path = os.path.join(os.path.dirname(__file__), '..', 'scripts', 'bundle-firmware.py')
@@ -88,6 +93,63 @@ class Assets(unittest.TestCase):
         self.assertEqual(bundle.image_asset(r, 'ROCK4D-spi-edk2-'), (None, None))
         two = {'assets': [{'name': 'ROCK4D-spi-edk2-1.img'}, {'name': 'ROCK4D-spi-edk2-2.img'}]}
         self.assertEqual(bundle.image_asset(two, 'ROCK4D-spi-edk2-'), (None, None))
+
+
+class OtherBoards(unittest.TestCase):
+    ASSET = 'TAISHANPI-1M_EFI.img.gz'
+
+    def test_pick(self):
+        a = [{'name': self.ASSET}]
+        rs = [rel('v2.3', assets=[{'name': 'QUARTZ64_EFI.img.gz'}]),
+              rel('v2.3-tspi1m.1', id=2, assets=a), rel('v2.3-tspi1m.2', id=3, draft=True, assets=a),
+              rel('v2.2-tspi1m.9', id=4, assets=a)]
+        self.assertEqual(bundle.pick_board_release(rs, self.ASSET)['tag_name'], 'v2.3-tspi1m.1')
+        self.assertIsNone(bundle.pick_board_release(rs[:1], self.ASSET))
+
+    def test_fingerprint_keeps_ci_last(self):
+        fp = bundle.board_fingerprint({'tspi1m': rel('v2.3-tspi1m.1', id=7)}) + ';' + bundle.fingerprint(REAL)
+        self.assertEqual(fp, 'tspi1m=v2.3-tspi1m.1:7;stable=0.4.1:8;prerelease=0.4.1:8;ci=ci:9')
+        self.assertEqual(bundle.board_fingerprint({'tspi1m': None}), 'tspi1m=')
+
+    def _bundle(self, raw, digest=None):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        site, work = os.path.join(tmp, 'site'), os.path.join(tmp, 'work')
+        os.makedirs(site)
+        os.makedirs(work)
+        gz = gzip.compress(raw)
+        asset = {'name': self.ASSET, 'browser_download_url': 'x'}
+        if digest is not False:
+            asset['digest'] = 'sha256:' + (digest or hashlib.sha256(gz).hexdigest())
+
+        def fake_download(a, dest):
+            with open(dest, 'wb') as f:
+                f.write(gz)
+            return hashlib.sha256(gz).hexdigest()
+        real, bundle.download = bundle.download, fake_download
+        self.addCleanup(setattr, bundle, 'download', real)
+        r = rel('v2.3-tspi1m.1', assets=[asset], html_url='https://example/r')
+        return bundle.bundle_other_board('tspi1m', r, site, work), site
+
+    def test_bundle_stores_raw(self):
+        raw = bytearray(16 * 1024 * 1024)
+        raw[20480 * 512:20480 * 512 + 4] = b'\xd0\x0d\xfe\xed'
+        d, site = self._bundle(bytes(raw))
+        self.assertEqual(d['image'], {'version': 'v2.3-tspi1m.1', 'file': 'tspi1m-emmc-edk2.img',
+                                      'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
+        self.assertEqual(d['repo'], 'gahingwoo/quartz64_uefi')
+        with open(os.path.join(site, 'tspi1m-emmc-edk2.img'), 'rb') as f:
+            self.assertEqual(f.read(), bytes(raw))
+        json.dumps(d)
+
+    def test_bundle_refuses(self):
+        with self.assertRaises(bundle.Refused):
+            self._bundle(bytes(16 * 1024 * 1024))          # no FIT at sector 20480
+        raw = bytearray(16 * 1024 * 1024)
+        raw[20480 * 512:20480 * 512 + 4] = b'\xd0\x0d\xfe\xed'
+        with self.assertRaises(bundle.Refused):
+            self._bundle(bytes(raw), digest='0' * 64)      # GitHub's digest differs
+        self._bundle(bytes(raw), digest=False)             # no digest: gzip CRC only
 
 
 if __name__ == '__main__':

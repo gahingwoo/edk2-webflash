@@ -1,8 +1,11 @@
 // What this page can write on each board.
 //
-// Every write is "rkdeveloptool wl <lba> <file>" through the loader in
-// rk3576_spl_loader.bin, which selects the SPI NOR on the ROCK 4D and the
-// eMMC on the other two boards.
+// Every write is "rkdeveloptool wl <lba> <file>" through the board's
+// `loader`: rk3576_spl_loader.bin selects the SPI NOR on the ROCK 4D and the
+// eMMC on the CM5-IO and the TaishanPi 3M; rk356x_spl_loader_v1.21.113.bin
+// (rkbin, RK3568MINIALL.ini) the eMMC on the TaishanPi 1M. `usb` is the USB ID
+// the board shows in MaskROM and in loader mode; the device prompt lists only
+// that one.
 //
 // A target with `slice` writes only part of the image file: `slice` is
 // [first byte, end byte) of the file and `lba` is where that part belongs on
@@ -11,7 +14,9 @@
 // A target with `image` is a UEFI image of edk2-rk3576. Which file that is
 // depends on the release channel chosen on the page: withImage() puts the
 // file, version and checksum from firmware.json in. The others are files of
-// this site and are the same in every channel.
+// this site and are the same in every channel. A board with `source` has its
+// firmware in another repository, without channels: its image is the one of
+// firmware.json "boards".
 //
 // Wording is L(English, Chinese); the page shows it with tr().
 import { L } from './i18n.js?v=WASM_HASH';
@@ -29,6 +34,20 @@ const MIB = 1024 * 1024;
 const FIT_LBA = 16384;
 const NVDATA_LBA = 43648;
 const KEEP_SETTINGS = { fitLba: FIT_LBA, nvdataLba: NVDATA_LBA };
+
+// The TaishanPi 1M image of quartz64_uefi (its Makefile, target sdcard): a
+// 16 MiB GPT image, the idblock from sector 64, the FIT from sector 20480.
+// The FIT image "uboot" is the 2 MiB UEFI firmware volume at 1 MiB into the
+// FIT, sector 22528; its last 128 KiB, from 0x1e0000, hold the UEFI settings
+// (Rk356x.fdf), which the firmware writes back to the eMMC at that place:
+// sectors 26368 to 26623. Everything else in the FIT comes before them, so a
+// write that keeps the settings is sectors 64 to 26367. flash.js checks this
+// against the FIT in the downloaded image.
+const TSPI1M_VARS_LBA = 26368;
+const TSPI1M_KEEP = { fitLba: 20480, fd: 'uboot', varsOffset: 0x1e0000, varsSize: 0x20000 };
+
+const RK3576 = { loader: 'rk3576_spl_loader.bin', usb: { vendorId: 0x2207, productId: 0x350e } };
+const RK3566 = { loader: 'rk356x_spl_loader_v1.21.113.bin', usb: { vendorId: 0x2207, productId: 0x350a } };
 
 const BUTTON_STEPS = [
   L('Unplug the board from power.', '断开开发板电源。'),
@@ -59,6 +78,7 @@ export const BOARDS = [
   {
     id: 'rock4d',
     name: 'Radxa ROCK 4D',
+    soc: 'RK3576', ...RK3576,
     storage: SPI,
     storageBytes: 16 * MIB,
     maskrom: ROCK4D_STEPS,
@@ -81,6 +101,7 @@ export const BOARDS = [
   {
     id: 'cm5io',
     name: 'ArmSoM CM5-IO',
+    soc: 'RK3576', ...RK3576,
     storage: EMMC,
     maskrom: BUTTON_STEPS,
     targets: [
@@ -110,6 +131,7 @@ export const BOARDS = [
   {
     id: 'tspi3m',
     name: 'JLCLab (LCKFB) TaishanPi 3M',
+    soc: 'RK3576', ...RK3576,
     storage: EMMC,
     maskrom: [
       L('This board has no MaskROM button. Power it off and connect the USB-C port marked OTG+DP to this computer.',
@@ -141,6 +163,38 @@ export const BOARDS = [
       },
     ],
   },
+  {
+    id: 'tspi1m',
+    name: 'JLCLab (LCKFB) TaishanPi 1M',
+    soc: 'RK3566', ...RK3566,
+    storage: EMMC,
+    // Firmware from quartz64_uefi, not edk2-rk3576; no Windows.
+    source: { repo: 'gahingwoo/quartz64_uefi', name: 'quartz64_uefi' },
+    windows: false,
+    maskrom: [
+      L('Power the board off and connect its USB-C port to this computer.', '断开开发板电源，把它的 USB-C 口连接到这台电脑。'),
+      L('Short the GND and MSK pads below the micro HDMI port and power the board on.', '短接 Micro HDMI 口下方的 GND 和 MSK 焊盘，然后给开发板上电。'),
+    ],
+    maskromNote: L('A board that already runs this firmware gets there without the pads: choose "Reset to MaskROM" in the Boot Manager. If MaskROM was left waiting for a long time and the loader is not accepted, power the board off and enter MaskROM again.',
+      '已经运行此固件的开发板不需要短接焊盘：在启动管理器中选择“Reset to MaskROM”。如果 MaskROM 等待太久、加载程序发送失败，请断电后重新进入 MaskROM。'),
+    targets: [
+      {
+        id: 'uefi', label: UEFI_WHOLE, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img', lba: 0,
+        note: L('For the first installation, or an eMMC you want to start again.', '用于首次安装，或想从头开始的 eMMC。'),
+        erases: L('The partition table and the first 16 MiB of the eMMC are replaced. A system installed on the eMMC is lost, including the stock one.',
+          'eMMC 的分区表和前 16 MiB 会被替换。装在 eMMC 上的系统会丢失，包括出厂系统。'),
+        done: L('The board restarts into UEFI from the eMMC.', '开发板从 eMMC 重启进入 UEFI。'),
+      },
+      {
+        id: 'uefi-keep', label: UEFI_KEEP, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img',
+        slice: [64 * SECTOR, TSPI1M_VARS_LBA * SECTOR], lba: 64, keepsSettings: TSPI1M_KEEP,
+        note: KEEP_NOTE,
+        erases: L('Sectors 64 to 26367 of the eMMC, the firmware, are rewritten. The partition table, the other partitions and the saved UEFI settings stay. Use this only on an eMMC that was set up with the whole image before.',
+          'eMMC 的扇区 64 到 26367（固件）会被重写。分区表、其他分区和已保存的 UEFI 设置保持不变。仅用于之前用完整镜像装过的 eMMC。'),
+        done: L('The board restarts into the new firmware.', '开发板重启进入新固件。'),
+      },
+    ],
+  },
 ];
 
 // A file from the user's computer: written whole, from sector 0.
@@ -154,8 +208,11 @@ export function customTarget(file) {
 }
 
 // The UEFI image a channel of firmware.json has for a board:
-// { version, file, size, sha256 }, or null.
+// { version, file, size, sha256 }, or null. A board with its own repository
+// has the same image in every channel, from firmware.json "boards".
 export function channelImage(versions, channel, boardId) {
+  const own = versions?.boards?.[boardId];
+  if (own) return own.image || null;
   return versions?.channels?.[channel]?.images?.[boardId] || null;
 }
 

@@ -53,6 +53,9 @@ const state = {
 // channel, or is null when that channel has no image for the board.
 function resolveTarget(board, target) {
   if (!target.image) return target;
+  // A board with its own repository: the image of firmware.json "boards",
+  // the same in every channel, and only once firmware.json is loaded.
+  if (board.source) return withImage(target, channelImage(state.versions, state.channel, board.id), null);
   // firmware.json not loaded (yet): the stable files under their fixed names,
   // without a checksum to compare, as before there were channels.
   if (!state.versions?.channels) return state.channel === 'stable' ? target : null;
@@ -64,6 +67,11 @@ function currentTarget() {
   if (state.targetId === 'custom') return state.file ? customTarget(state.file) : null;
   const target = state.board.targets.find((x) => x.id === state.targetId);
   return target ? resolveTarget(state.board, target) : null;
+}
+
+// The release a board with its own repository takes its image from.
+function boardRelease(board) {
+  return board?.source ? state.versions?.boards?.[board.id] || null : null;
 }
 
 function channelInfo(c = state.channel) {
@@ -101,12 +109,12 @@ function renderNotices() {
 
 // ── Step 1: board ──────────────────────────────────────────────────────────
 // The boards as radios with a line under each, in Maskrom Studio's order.
-const BOARD_ORDER = ['tspi3m', 'cm5io', 'rock4d'];
+const BOARD_ORDER = ['tspi3m', 'tspi1m', 'cm5io', 'rock4d'];
 function renderBoards() {
   const order = (b) => { const i = BOARD_ORDER.indexOf(b.id); return i < 0 ? BOARD_ORDER.length : i; };
   $('board-radios').innerHTML = [...BOARDS].sort((a, b) => order(a) - order(b)).map((b) => {
     const checked = state.board === b;
-    const desc = t('board.desc', { storage: tr(b.storage), version: stableVersionOf(b) || 'edk2-rk3576' });
+    const desc = t('board.desc', { soc: b.soc, storage: tr(b.storage), version: stableVersionOf(b) || (b.source ? b.source.name : 'edk2-rk3576') });
     return `<div class="pf-v6-c-radio">
       <input class="pf-v6-c-radio__input" type="radio" name="board" id="board-${b.id}" value="${b.id}"${checked ? ' checked' : ''}>
       <label class="pf-v6-c-radio__label" for="board-${b.id}">${esc(b.name)}</label>
@@ -117,6 +125,13 @@ function renderBoards() {
   $('release-note').innerHTML = rel
     ? t('board.note.release', { link: `<a href="${REPO_URL}/releases/tag/${encodeURIComponent(rel)}">${esc(rel)}</a>` })
     : t('board.note.latest', { link: `<a href="${REPO_URL}/releases/latest">${esc(t('board.note.latestLink'))}</a>` });
+  // Boards whose firmware comes from another repository, named after it.
+  const own = BOARDS.filter((b) => b.source).map((b) => {
+    const r = boardRelease(b);
+    return ' ' + (r ? t('board.note.other', { board: esc(b.name), repo: esc(b.source.name), link: releaseLink(r) })
+      : t('board.note.otherLatest', { board: esc(b.name), link: `<a href="https://github.com/${esc(b.source.repo)}/releases">${esc(b.source.name)}</a>` }));
+  }).join('');
+  $('release-note').innerHTML += own;
 }
 
 function chooseBoard(id) {
@@ -141,6 +156,17 @@ $('board-radios').addEventListener('change', (e) => {
 // not have (the deploy could not bundle it, or there is no such release) is
 // shown disabled.
 function renderChannels() {
+  // A board with its own repository has no channels: say where its image is from.
+  const own = state.board?.source;
+  $('channel-group').hidden = !!own;
+  if (own) {
+    const r = boardRelease(state.board);
+    $('channel-help').innerHTML = r ? t('source.release', { repo: esc(own.name), link: releaseLink(r) }) : esc(t('channel.loading'));
+    $('channel-help-item').classList.remove('pf-m-warning');
+    $('channel-alert').innerHTML = '';
+    $('channel-alert').hidden = true;
+    return;
+  }
   const loaded = !!state.versions?.channels;
   $('channel-group').innerHTML = CHANNELS.map((c) => {
     const on = state.channel === c;
@@ -187,9 +213,11 @@ $('channel-group').addEventListener('click', (e) => {
 });
 
 function renderTargets() {
-  $('windows-note').innerHTML = t('fw.windowsNote', { link: `<a href="https://github.com/gahingwoo/maskrom-studio/releases/latest">Maskrom Studio</a>` });
   const b = state.board;
   if (!b) return;
+  $('windows-note').innerHTML = b.windows === false ? ''
+    : t('fw.windowsNote', { link: `<a href="https://github.com/gahingwoo/maskrom-studio/releases/latest">Maskrom Studio</a>` });
+  $('windows-note').parentElement.hidden = b.windows === false;
   $('firmware-lead').textContent = t('fw.lead', { storage: tr(b.storage), board: b.name });
   renderChannels();
   const rows = b.targets.map((x) => {
@@ -246,9 +274,11 @@ function renderReview() {
   const what = tg.image && v ? `${tr(tg.label)} ${v}` : tr(tg.label);
   const size = tg.blob ? `${(tg.blob.size / 1048576).toFixed(1)} MiB`
     : tg.slice ? t('review.size.part', { mib: ((tg.slice[1] - tg.slice[0]) / 1048576).toFixed(1) }) : t('review.size.whole');
-  const info = tg.image ? channelInfo(tg.channel || 'stable') : null;
+  const own = tg.image ? boardRelease(b) : null;
+  const info = tg.image && !b.source ? channelInfo(tg.channel || 'stable') : null;
   let source = '';
-  if (info && tg.channel === 'ci') source = t('review.source.ci', { commit: commitLink(info.commit), time: esc(when(info.published)) });
+  if (own) source = t('review.source.other', { repo: esc(b.source.name), link: releaseLink(own) });
+  else if (info && tg.channel === 'ci') source = t('review.source.ci', { commit: commitLink(info.commit), time: esc(when(info.published)) });
   else if (info) source = t(info.prerelease && !info.same ? 'review.source.prerelease' : 'review.source.release', { link: releaseLink(info) });
   $('review').innerHTML = dl(t('review.board'), esc(b.name))
     + dl(t('review.firmware'), esc(what))

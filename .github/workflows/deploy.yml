@@ -5,10 +5,10 @@ on:
   push:
   workflow_dispatch:
   # The UEFI images are bundled at deploy time, so a new edk2-rk3576 release,
-  # or a new build of its rolling "ci" release, reaches the site on the next
-  # run.  Hourly, the check job compares what the release channels point at
-  # with the fingerprint in the live firmware.json and the site is only
-  # rebuilt when they differ.
+  # a new build of its rolling "ci" release, or a new quartz64_uefi release
+  # with the TaishanPi 1M image, reaches the site on the next run.  Hourly,
+  # the check job compares what the releases point at with the fingerprint
+  # in the live firmware.json and the site is only rebuilt when they differ.
   schedule:
     - cron: '17 * * * *'
 
@@ -157,6 +157,7 @@ jobs:
           # Static assets
           cp index.html            _site/
           cp rk3576_spl_loader.bin   _site/
+          cp rk356x_spl_loader_v1.21.113.bin _site/
           cp rock4d-spi-uboot.img   _site/
           cp cm5io-sdcard-uboot.img _site/
 
@@ -178,8 +179,11 @@ jobs:
       # and firmware.json records its version, size and SHA-256, which the
       # page shows and checks the download against.  The eMMC images are used
       # on the CM5-IO and the TaishanPi 3M because `rkdeveloptool wl` writes
-      # the eMMC on those boards.
-      - name: Bundle the edk2-rk3576 release channels
+      # the eMMC on those boards.  The TaishanPi 1M image comes from the newest
+      # gahingwoo/quartz64_uefi release that has TAISHANPI-1M_EFI.img.gz and is
+      # stored decompressed; when it cannot be bundled the 1M is left out of
+      # firmware.json and the other boards deploy as usual.
+      - name: Bundle the UEFI images
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/bundle-firmware.py _site
