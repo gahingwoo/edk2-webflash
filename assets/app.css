@@ -14,6 +14,17 @@ html, body { height: 100%; }
 .masthead-link { display: none; }
 @media (min-width: 48rem) { .masthead-link { display: inline-flex; } }
 .pf-v6-c-masthead .pf-v6-c-button__text { white-space: nowrap; }
+/* At phone width the language button keeps only its globe, so the theme
+   toggle stays on the masthead's one line; its label stays as aria-label. */
+@media (max-width: 30rem) {
+  .pf-v6-c-masthead__content.masthead-actions { flex-wrap: nowrap; gap: 0; }
+  #lang-toggle .pf-v6-c-button__text { display: none; }
+  #lang-toggle .pf-v6-c-button__icon { margin-inline-end: 0; }
+}
+/* Theme toggle: the moon in light, the sun in dark. */
+.theme-toggle .icon-sun { display: none; }
+.pf-v6-theme-dark .theme-toggle .icon-sun { display: inline-block; }
+.pf-v6-theme-dark .theme-toggle .icon-moon { display: none; }
 
 /* The wizard fills the page. PatternFly rules a line above it, which is for
    content above; with no notice there is none. */

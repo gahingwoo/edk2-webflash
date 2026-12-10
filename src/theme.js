@@ -10,4 +10,12 @@
   }
   apply();
   media.addEventListener('change', apply);
+  // The moon and sun button at the end of the masthead. A click saves the
+  // choice, which then wins over the system setting.
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('#theme-toggle')) return;
+    t = document.documentElement.classList.contains('pf-v6-theme-dark') ? 'light' : 'dark';
+    try { localStorage.setItem('theme', t); } catch (err) { /* no storage */ }
+    apply();
+  });
 })();

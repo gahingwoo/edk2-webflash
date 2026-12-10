@@ -12,6 +12,7 @@ const M = {
   'page.releases': ['Releases', '发布'],
   'page.lang': ['English', '简体中文'],
   'page.lang.aria': ['Display language', '显示语言'],
+  'page.theme.aria': ['Toggle light and dark theme', '切换浅色和深色主题'],
   'step.board': ['Board', '开发板'],
   'step.firmware': ['What to write', '写入内容'],
   'fw.windowsNote': ['This page writes the firmware and the other images listed here. To install Windows, or Windows and Armbian together, use {link}: it writes the firmware, the system and its drivers in one go, without a USB stick.',
