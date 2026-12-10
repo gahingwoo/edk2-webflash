@@ -9,6 +9,8 @@ const M = {
   // page
   'page.title': ['EDK2 Webflash', 'EDK2 网页刷写'],
   'page.docs': ['Documentation', '文档'],
+  'page.maskrom': ['Maskrom Studio', 'Maskrom Studio'],
+  'page.maskrom.title': ['Desktop app for Windows, macOS and Linux', '桌面版，支持 Windows、macOS 和 Linux'],
   'page.releases': ['Releases', '发布'],
   'page.lang': ['English', '简体中文'],
   'page.lang.aria': ['Display language', '显示语言'],
