@@ -7,7 +7,7 @@
 
 const M = {
   // page
-  'page.title': ['RK3576 firmware flash', 'RK3576 固件刷写'],
+  'page.title': ['EDK2 Webflash', 'EDK2 网页刷写'],
   'page.docs': ['Documentation', '文档'],
   'page.releases': ['Releases', '发布'],
   'page.lang': ['English', '简体中文'],
