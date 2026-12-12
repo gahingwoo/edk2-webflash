@@ -1,7 +1,7 @@
 # edk2-webflash
 
 WebUSB flasher for EDK2 UEFI on Rockchip boards: [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576)
-on RK3576, and [quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/tree/taishanpi-1m) on the RK3566 TaishanPi 1M.
+on RK3576, and [quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/tree/tspi1m-v2) on the RK3566 TaishanPi 1M.
 It runs in the browser, with no app to install and no USB passthrough.
 It wraps [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) compiled to WASM with Emscripten.
 
