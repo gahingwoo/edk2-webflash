@@ -25,6 +25,25 @@ export function usbFilter(board) {
   return [{ vendorId: board.usb.vendorId, productId: board.usb.productId }];
 }
 
+// Windows binds a board in MaskROM to Rockchip's Rockusb driver, or to none,
+// and the browser can only use it through WinUSB.
+export function isWindows(nav = globalThis.navigator) {
+  return nav?.userAgentData?.platform === 'Windows' || /Windows/.test(nav?.userAgent || '');
+}
+
+// Whether a failed run may come from the board's driver on Windows: no device
+// chosen (it was not in the prompt), the browser refused to open it, or
+// rkdeveloptool could not talk to it when sending the loader.
+export function driverTrouble(err) {
+  if (!err) return false;
+  if (err.driver || err.name === 'NotFoundError') return true;
+  return accessDenied(err);
+}
+export function accessDenied(err) {
+  return err?.name === 'SecurityError' || err?.name === 'NetworkError'
+    || /access denied|unable to claim|claim interface|LIBUSB_ERROR_ACCESS/i.test(err?.message || '');
+}
+
 // The part of the image that goes on the storage, and the checks that can be
 // made before a device is involved.
 export function prepare(board, target, blob) {
@@ -235,7 +254,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
       ui.status(t('status.loader'));
       ui.log('\n$ rkdeveloptool db loader.bin');
       const db = await rk.run(['db', loaderMount.path]);
-      if (db.exitCode !== 0) throw new Error(t('flash.db', { code: db.exitCode }));
+      if (db.exitCode !== 0) throw Object.assign(new Error(t('flash.db', { code: db.exitCode })), { driver: true });
 
       // The board re-enumerates under the loader. WebUSB drops the old handle,
       // and a new requestDevice() needs a new click.
