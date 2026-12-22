@@ -1,0 +1,16 @@
+# Source files from before the check that have no licence line.
+# Made by check.py --write-baseline; only let it get shorter.
+assets/app.css
+assets/patternfly/build.sh
+assets/patternfly/patternfly-flash.css
+coi-serviceworker.js
+scripts/bundle-firmware.py
+src/app.js
+src/boards.js
+src/flash.js
+src/i18n.js
+src/proxy.js
+src/theme.js
+src/worker.js
+tests/browser.py
+tests/test_bundle.py
