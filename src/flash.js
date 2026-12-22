@@ -305,7 +305,11 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       began = true;
       ui.log(`\n$ ${tool} wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
-      if (wl.exitCode !== 0) throw new Error(t(usb.checkBoard ? 'flash.wlHelper' : 'flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) }));
+      if (wl.wrote === false) began = false; // refused before its first sector
+      if (wl.exitCode !== 0) {
+        const text = t(usb.checkBoard ? 'flash.wlHelper' : 'flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) });
+        throw Object.assign(new Error(text), { beforeWrite: !began });
+      }
     }
 
     if (usb.checkBoard) {
@@ -330,10 +334,11 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     await rk.run(['rd']);
     ui.progress(100);
   } catch (err) {
-    if (usb.checkBoard && began) throw new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`);
-    if (usb.checkBoard && err.beforeWrite) throw new Error(t('flash.nothing', { why: err.message }));
+    if (usb.checkBoard && began && !err.beforeWrite) throw new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`);
+    if (usb.checkBoard && (err.beforeWrite || err.changed)) throw new Error(t('flash.nothing', { why: err.message }));
     throw err;
   } finally {
+    if (usb.finish) await usb.finish().catch(() => {});
     if (loaderMount) await rk.umount(loaderMount).catch(() => {});
     if (fwMount) await rk.umount(fwMount).catch(() => {});
     for (const { mount } of tailMounts) await rk.umount(mount).catch(() => {});

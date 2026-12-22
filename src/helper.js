@@ -26,8 +26,8 @@ import { t } from './i18n.js?v=WASM_HASH';
 
 export const PROTOCOL = 'flash-helper.1';
 const WORKER_URL = new URL('./rockusb-worker.js?v=WASM_HASH', import.meta.url).href;
-// Longer than a transfer's own timeout and its cancelling: past it the helper itself hangs.
-const MARGIN_MS = 8000;
+// Longer than a transfer's own timeout, its cancelling and the reset of the pipes: past it the helper itself hangs.
+const MARGIN_MS = 15000;
 
 export function flagOn(search = location.search) {
   return new URLSearchParams(search).get('rockusb') === '1';
@@ -108,12 +108,17 @@ export async function connectHelper({ port, token }, { onLog, onGone }) {
     async run(args) {
       if (args[0] === 'db') wrote = false;
       if (args[0] === 'wl') wrote = true;
-      try { return await tool.run(args); } catch (e) {
+      let r;
+      try { r = await tool.run(args); } catch (e) {
         onLog(e.message);
         // Every sector was confirmed before the reset: only the restart is missing.
         if (args[0] === 'rd') return { exitCode: 1 };
-        throw new Error(t(wrote ? 'helper.lost.writing' : 'helper.lost.before'));
+        throw lost ? new Error(t(wrote ? 'helper.lost.writing' : 'helper.lost.before')) : e;
       }
+      if (r.wrongBoard && args[0] !== 'rd') {
+        throw Object.assign(new Error(t('helper.changed', { what: /\((.*)\)/.exec(r.wrongBoard)?.[1] || r.wrongBoard })), { beforeWrite: !r.wrote });
+      }
+      return r;
     },
     async call(method, params) {
       try { return await tool.call(method, params); } catch (e) {
@@ -149,9 +154,12 @@ export function boardStatus(devices, productId) {
 export function helperUsb(rk, { sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), timeout = 20000 } = {}) {
   // The board as it was when its loader first answered. Its port before the
   // loader is not compared: the board comes back as another USB device.
+  // The runner holds the same board open from then on; this is checked besides.
   let productId = null, board = null;
   const flashSize = async () => {
     const r = await rk.run(['rfi']);
+    // The helper opens a board for one program at a time.
+    if ((r.lines || []).some((l) => /Windows error 170\b/.test(l))) throw beforeWrite(t('helper.busy'));
     if (r.exitCode !== 0) return null;
     return Number(/Flash Size:\s*(\d+)\s*Sectors/.exec((r.lines || []).join('\n'))?.[1] || 0);
   };
@@ -170,7 +178,6 @@ export function helperUsb(rk, { sleep = (ms) => new Promise((ok) => setTimeout(o
     if (d.pid !== productId || d.location !== before.location) throw beforeWrite(t('helper.changed', { what: d.location }));
     if (!sectors) throw beforeWrite(t('helper.noSize'));
     board = { pid: d.pid, location: d.location, sectors };
-    await rk.call('expect', { productId, location: d.location });
     return true;
   }
   return {
@@ -186,18 +193,19 @@ export function helperUsb(rk, { sleep = (ms) => new Promise((ok) => setTimeout(o
         const sectors = await flashSize();
         if (sectors !== board.sectors) what = `rfi: ${sectors ?? '-'}`;
       }
-      if (what) throw beforeWrite(t('helper.changed', { what }));
+      if (what) throw Object.assign(new Error(t('helper.changed', { what })), { changed: true });
     },
     async requestDevice({ filters: [filter] }) {
       rk.newJob?.();
       productId = filter.productId;
       board = null;
-      await rk.call('expect', { productId });
+      await rk.call('job', { productId });
       const { devices } = await rk.call('devices');
       const s = boardStatus(devices, productId);
       if (s.status !== 'ready') throw new Error(t('flash.nothing', { why: t(`helper.board.${s.status}`, s) }));
       return { productName: 'Rockchip', productId, loaderRuns: await loaderRuns() };
     },
+    finish: () => rk.call('endJob'),
     async waitForLoader() {
       for (let waited = 0; waited < timeout; waited += 1000) {
         await sleep(1000);

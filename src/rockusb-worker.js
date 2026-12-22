@@ -6,14 +6,11 @@
 //
 // Requests go over the port of `init` to the page, which passes them to the
 // helper (helper.js).
-import { CODE, HelperTransport, createRockusbRunner, portExchange } from './rockusb.js?v=WASM_HASH';
+import { CODE, HelperTransport, WrongBoard, createRockusbRunner, portExchange } from './rockusb.js?v=WASM_HASH';
 
 const PIECE = 4 * 1024 * 1024;
 let transport = null;
-let runner = null;
-let productId = null; // the USB product ID of the chosen board: no other one is opened
-let location = null;  // its USB port, once its loader has answered: nor is one on another port
-let listed = [];
+let runner = null;    // one per job: it holds the board open from its first answer to the reset
 let writing = null;   // { total, done, shown } in bytes, while `wl` runs
 const mounts = new Map(); // path -> { blob, source }
 let next = 1;
@@ -36,15 +33,11 @@ export function blobSource(blob) {
   };
 }
 
-function guarded(inner) {
+// The transport, with progress. Which board may be opened is the runner's matter.
+function counted(inner) {
   return {
-    async list() { return (listed = await inner.list()); },
-    async open(path) {
-      const pid = parseInt(/pid_([0-9a-f]{4})/i.exec(path)?.[1] || '', 16);
-      if (pid !== productId) throw new Error('the connected board is not the chosen one');
-      if (location !== null && listed.find((d) => d.path === path)?.location !== location) throw new Error('the board is on another USB port than before');
-      await inner.open(path);
-    },
+    list: () => inner.list(),
+    open: (path) => inner.open(path),
     vendor: (...a) => inner.vendor(...a),
     async bulk(cbw, out, inLength, timeout) {
       const r = await inner.bulk(cbw, out, inLength, timeout);
@@ -62,11 +55,16 @@ function guarded(inner) {
 
 const methods = {
   init({ port }) {
-    transport = guarded(new HelperTransport(portExchange(port, emit)));
-    runner = createRockusbRunner(transport, { log: emit });
+    transport = counted(new HelperTransport(portExchange(port, emit)));
     return {};
   },
-  expect(p) { productId = p.productId; location = p.location ?? null; return {}; },
+  // A new job for a board with this USB product ID: no other one is opened.
+  async job({ productId }) {
+    await transport.close();
+    runner = createRockusbRunner(transport, { pid: productId, log: emit });
+    return {};
+  },
+  async endJob() { await transport.close(); runner = null; return {}; },
   async devices() { return { devices: await transport.list() }; },
   mountBlob({ name, blob }) {
     const dir = `/${next++}`, path = `${dir}/${name}`;
@@ -88,7 +86,10 @@ const methods = {
     writing = real[0] === 'wl' && m ? { total: m.blob.size, done: 0, shown: -1 } : null;
     try {
       const r = await runner.run(real);
-      return { exitCode: r.code, lines: r.lines };
+      return { exitCode: r.code, lines: r.lines, wrote: runner.wrote() };
+    } catch (e) {
+      if (e instanceof WrongBoard) return { exitCode: 1, lines: [], wrote: runner.wrote(), wrongBoard: e.message };
+      throw e;
     } finally { writing = null; }
   },
   // Reads sectors back and compares them with the mounted file, whose last
@@ -108,7 +109,7 @@ const methods = {
         if (percent !== shown) emit(`Read back (${shown = percent}%)`);
       },
     });
-    const { code } = await runner.run(['rl', String(lba), String(sectors), sink]);
+    const { exitCode: code } = await methods.run({ args: ['rl', String(lba), String(sectors), sink] });
     return { exitCode: code === 0 && at !== sectors * 512 ? 1 : code, differs };
   },
   async sleep({ ms }) { await new Promise((ok) => setTimeout(ok, ms)); return {}; },

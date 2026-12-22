@@ -223,8 +223,20 @@ with connected(h) as p:
     check(said and 'does not fit' in said and 'Nothing was written' in said and b.written == 0, f'an image larger than the flash: {said}')
 h.close()
 
-# Another board takes its place: after the loader answered, and between the check and the write.
-for nth, words in [(1, 'Nothing was written'), (2, 'as partly written')]:
+# A write the board ends with status 2.
+b = Board()
+h = Helper(ORIGIN, [b], status_at=5 * MIB)
+with connected(h) as p:
+    p.review()
+    p.click('next')
+    p.write()
+    said = p.finished() == 'Stopped' and p.text('run-alert')
+    check(said and 'as partly written' in said and b.resets == 0 and 'phase error' in p.js("document.getElementById('log').textContent"), f'status 2 is no success: {said}')
+h.close()
+
+# Another board takes its place: after the loader answered, after the page's
+# check, and after the runner's own check, when the write has begun.
+for nth, words in [(1, 'Nothing was written'), (2, 'Nothing was written'), (3, 'as partly written')]:
     b, other = Board(loader=True), Board(loader=True, port=2)
     h = Helper(ORIGIN, [b])
 

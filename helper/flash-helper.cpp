@@ -150,6 +150,8 @@ static DWORD WINAPI WorkThread(void *)
 		WaitForSingleObject(g_request, INFINITE);
 		Bytes f;
 		f.swap(g_frame);
+		// While the page is connected: a PC that goes to sleep in the middle of a write leaves a board that does not start. Ends with this thread.
+		SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
 		Handle(f);
 	}
 }

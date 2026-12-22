@@ -206,6 +206,16 @@ s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('hh', 1, 0))
 s.close()
 check(h.code() == 0, 'it ends when the browser is gone without a word')
 
+# One program at a time: the first that opens a board keeps others out until it ends.
+one, two = Helper(release, LIVE), Helper(release, LIVE)
+s1, s2 = one.connect()[1], two.connect()[1]
+check(ask(s1, b'O', b'x').startswith('error 2 '), 'the first helper may open')
+check(ask(s2, b'O', b'x').startswith('error 170 open: another program'), 'a second one may not')
+s1.sendall(frame(struct.pack('>H', 1000), op=8))
+one.code()
+check(ask(s2, b'O', b'x').startswith('error 2 '), 'and may when the first has ended')
+two.kill()
+
 # The test build.
 h = Helper(test, LOCAL, FLASH_HELPER_IDLE_MS='3000')
 check(b'TEST BUILD' in h.text and h.page == LOCAL, 'the test build says so, and opens localhost')

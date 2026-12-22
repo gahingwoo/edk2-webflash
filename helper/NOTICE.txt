@@ -7,7 +7,7 @@ https://github.com/gahingwoo/edk2-webflash.
 
 rockusb-core.h is src/helper/windows/rockusb-core.h of Maskrom Studio,
 https://github.com/gahingwoo/maskrom-studio, commit
-bcf3125d931d96e27635f363ce89945069f0d0a6.
+0b0d40bbb7a6c50ebbdbb9cf4a9db41c34eb6a03.
 
 Parts of it come from rkflash, https://github.com/BuildSoftwareBetter/rkflash,
 commit eabd01370bf4c93f34d4510d0bedf115a9b7cbcf, (C) Copyright 2017 Fuzhou

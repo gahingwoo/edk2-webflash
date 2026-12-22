@@ -3,7 +3,7 @@
 # https://github.com/gahingwoo/maskrom-studio:
 #   helper/rockusb-core.h   src/helper/windows/rockusb-core.h, byte for byte
 #   src/rockusb.js          src/rockusb/*.ts, bundled by esbuild, not minified
-# Both are kept in this repository, so the site builds and its tests run
+# and the commit's name in helper/NOTICE.txt. Both are kept in this repository, so the site builds and its tests run
 # without npm or the other repository. Do not edit them here: change them
 # there, set COMMIT below and run this again.
 #   scripts/update-rockusb.sh            write both files
@@ -11,7 +11,7 @@
 # MASKROM_STUDIO names a local checkout to read the commit from, instead of
 # GitHub. Needs git, node and npm.
 set -eu
-COMMIT=bcf3125d931d96e27635f363ce89945069f0d0a6
+COMMIT=0b0d40bbb7a6c50ebbdbb9cf4a9db41c34eb6a03
 ESBUILD=0.25.12
 NOBLE=2.4.0
 
@@ -25,7 +25,7 @@ cat > "$TMP/src/entry.ts" <<'JS'
 export { isRequest, MAX_FRAME, OP } from './src/rockusb/frames';
 export { HelperGone, HelperTransport, portExchange } from './src/rockusb/transport';
 export { CODE } from './src/rockusb/protocol';
-export { createRockusbRunner } from './src/rockusb/runner';
+export { createRockusbRunner, WrongBoard } from './src/rockusb/runner';
 JS
 (cd "$TMP/src" && echo '{"private":true}' > package.json && npm install --silent --no-audit --no-fund "esbuild@$ESBUILD" "@noble/hashes@$NOBLE" &&
   npx esbuild entry.ts --bundle --format=esm --target=es2022 --charset=utf8 --log-level=warning --outfile=out.js)
@@ -47,8 +47,10 @@ JS
 if [ "${1:-}" = --check ]; then
   cmp "$TMP/rockusb.js" src/rockusb.js
   cmp "$TMP/src/src/helper/windows/rockusb-core.h" helper/rockusb-core.h
+  grep -qx "$COMMIT\." helper/NOTICE.txt
   echo "src/rockusb.js and helper/rockusb-core.h are those of $COMMIT"
 else
   cp "$TMP/rockusb.js" src/rockusb.js
   cp "$TMP/src/src/helper/windows/rockusb-core.h" helper/rockusb-core.h
+  sed -i "/maskrom-studio, commit\$/{n;s/.*/$COMMIT./}" helper/NOTICE.txt
 fi

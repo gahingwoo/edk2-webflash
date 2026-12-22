@@ -64,8 +64,9 @@ class Helper:
     """boards: what is connected; short_at / drop_at: bytes written after which
     a write comes up short, or the connection is cut."""
 
-    def __init__(self, origin, boards=(), short_at=None, drop_at=None):
+    def __init__(self, origin, boards=(), short_at=None, drop_at=None, status_at=None):
         self.origin, self.boards, self.short_at, self.drop_at = origin, list(boards), short_at, drop_at
+        self.status_at = status_at  # the same for a write that ends with status 2, a phase error
         self.token = secrets.token_hex(32)
         self.rfi = 0
         self.after_rfi = None     # called with the number of rfi answered so far
@@ -206,6 +207,8 @@ class Helper:
                     return fail('send the data', 0, len(data) // 2)
                 if self.drop_at is not None and b.written >= self.drop_at:
                     return None
+                if self.status_at is not None and b.written >= self.status_at:
+                    return ok(b'USBS' + tag + bytes(4) + b'\2')
                 b.data[lba] = data
                 b.written += len(data)
                 return ok(status)

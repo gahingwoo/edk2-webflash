@@ -154,6 +154,7 @@ const M = {
   'run.checked.part': ['Only the first {mib} MiB were read back, and are correct. The rest could not be checked.', '只读回检查了前 {mib} MiB，没有错误。其余部分无法检查。'],
   'run.checked.none': ['What was written could not be checked by reading it back.', '写入的内容无法读回检查。'],
   'helper.changed': ['The connected board changed since the write was started ({what}).', '开始写入后连接的开发板发生了变化（{what}）。'],
+  'helper.busy': ['Another program is working with a board. Close Maskrom Studio and other helper windows.', '另一个程序正在使用开发板。请关闭 Maskrom Studio 和其他助手窗口。'],
   'helper.noSize': ['The board did not say how large its storage is.', '开发板没有报告存储容量。'],
   'status.back': ['Waiting for the board to come back', '正在等待开发板重新出现'],
 

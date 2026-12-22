@@ -1,6 +1,6 @@
 // Built by scripts/update-rockusb.sh from src/rockusb of Maskrom Studio. Do not edit.
 //   https://github.com/gahingwoo/maskrom-studio
-//   commit bcf3125d931d96e27635f363ce89945069f0d0a6 (GPL-2.0)
+//   commit 0b0d40bbb7a6c50ebbdbb9cf4a9db41c34eb6a03 (GPL-2.0)
 // The protocol follows rkdeveloptool as changed in rkflash,
 //   https://github.com/BuildSoftwareBetter/rkflash
 //   commit eabd01370bf4c93f34d4510d0bedf115a9b7cbcf:
@@ -36,6 +36,7 @@ var NAMES = {
   87: "invalid parameter",
   121: "timeout",
   433: "no such device",
+  170: "busy",
   995: "the transfer was aborted",
   1117: "I/O device error",
   1167: "the device is not connected",
@@ -186,7 +187,7 @@ var SECTOR2 = 512;
 var VENDOR_CHUNK = 4096;
 var LOADER_TIMEOUT = 15e3;
 var COMMAND_TIMEOUT = 1e4;
-var INFO_TIMEOUT = 3e3;
+var INFO_TIMEOUT = 5e3;
 var DATA_TIMEOUT = 3e4;
 function crcCcitt(data) {
   let crc = 65535;
@@ -283,7 +284,9 @@ async function command(t, c, out, inLength, timeoutMs) {
   const { status, data } = await t.bulk(commandBlock(c, tag), out, inLength, timeoutMs);
   const v = new DataView(status.buffer, status.byteOffset, status.byteLength);
   if (v.getUint32(0, true) !== CSW_SIGN || v.getUint32(4, true) !== tag) throw new Error(`${NAME[c.code]}: the board's status does not belong to this command`);
-  if (status[12] === 1) throw new Error(`${NAME[c.code]}: the board reported a failure`);
+  const residue = v.getUint32(8, true);
+  if (status[12] !== 0) throw new Error(`${NAME[c.code]}: the board reported ${status[12] === 1 ? "a failure" : status[12] === 2 ? "a phase error" : `status ${status[12]}`} (residue ${residue})`);
+  if (residue !== 0) t.note?.(`${NAME[c.code]}: the board's status has a residue of ${residue} bytes`);
   return data;
 }
 var writeLba = async (t, lba, data) => {
@@ -527,10 +530,13 @@ function sparsePieces(src) {
 var DEFAULT_BLOCK = 128;
 var MAX_BLOCK_SECTORS = 2048;
 var UBI = 592003669;
+var TABLE_SECTORS = 34;
 function serialOf(d) {
   const last = d.instance.split("\\").pop() ?? "";
   return last && !last.includes("&") ? last : null;
 }
+var WrongBoard = class extends Error {
+};
 var usable = (d) => d.service.toLowerCase() === "rockusb";
 var hex4 = (n) => n.toString(16).padStart(4, "0");
 function createRockusbRunner(t, o) {
@@ -543,9 +549,21 @@ function createRockusbRunner(t, o) {
   const sinks = /* @__PURE__ */ new Map();
   let next = 1;
   let shown = "";
-  let answered = false;
+  let open = null;
+  let who = null;
+  let table2 = null;
+  let checked = false;
+  let wrote = false;
+  let fault = null;
+  const noted = /* @__PURE__ */ new Set();
+  t.note = (line) => {
+    if (!noted.has(line)) {
+      noted.add(line);
+      o.log(`USB: ${line}.`);
+    }
+  };
   const needsAnswer = () => {
-    if (!answered) throw new Error("the loader on the board has not answered rfi, so nothing is read or written");
+    if (!who) throw new Error("the loader on the board has not answered rfi, so nothing is read or written");
   };
   const list = async () => {
     const all = await t.list();
@@ -556,17 +574,51 @@ function createRockusbRunner(t, o) {
     }
     return all.filter(usable);
   };
-  async function withBoard(fn) {
-    const boards = await list();
+  const theOne = (boards) => {
     if (boards.length === 0) throw new Error("no board on the Rockusb driver");
     if (boards.length > 1) throw new Error("more than one board on the Rockusb driver");
-    await t.open(boards[0].path);
-    try {
-      return await fn();
-    } finally {
-      await t.close().catch(() => {
-      });
+    if (boards[0].pid !== o.pid) {
+      throw new WrongBoard(`The connected board has the USB ID 2207:${hex4(boards[0].pid)}, the chosen one 2207:${hex4(o.pid)}. Connect the board you chose.`);
     }
+    return boards[0];
+  };
+  const close = async () => {
+    open = null;
+    await t.close().catch(() => {
+    });
+  };
+  const changed = (what) => new WrongBoard(`The connected board is not the one that was read before (${what}). Start again.`);
+  const sameFlash = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  async function reach() {
+    if (open) return;
+    const d = theOne(await list());
+    if (who && d.location !== who.location) throw changed(`USB port ${d.location || "?"}, before ${who.location || "?"}`);
+    await t.open(d.path);
+    open = d;
+    if (!who) return;
+    const f = await flashInfo(t);
+    if (!sameFlash(f, who.flash)) throw changed(`${f.sectors} sectors, before ${who.flash.sectors}`);
+  }
+  async function onBoard(fn) {
+    try {
+      await reach();
+      return await fn();
+    } catch (e) {
+      await close();
+      throw e;
+    }
+  }
+  async function beforeWriting() {
+    if (!checked) {
+      const f = await flashInfo(t);
+      if (!sameFlash(f, who.flash)) throw changed(`${f.sectors} sectors, before ${who.flash.sectors}`);
+      if (table2) {
+        const now2 = await readLba(t, 0, TABLE_SECTORS);
+        if (!now2.every((x, i) => x === table2[i])) throw changed("another partition table");
+      }
+      checked = true;
+    }
+    wrote = true;
   }
   async function blocks(what, lba, sectors, one) {
     const from = now();
@@ -605,24 +657,35 @@ function createRockusbRunner(t, o) {
     // Always "Maskrom": with "Loader" the write flow would take the loader as running without asking (rfi).
     async ld(_a, say) {
       const boards = await list();
+      if (open && !boards.some((d) => d.path === open.path)) await close();
       if (boards.length === 0) {
         say("not found any devices!");
         return;
       }
+      if (boards.length === 1) theOne(boards);
       boards.forEach((d, i) => say(`DevNo=${i + 1}	Vid=0x${d.vid.toString(16)},Pid=0x${d.pid.toString(16)},LocationID=${d.location || "?"}	Maskrom`));
     },
     async db([path], say) {
       const file = files.get(path);
       if (!file) throw new Error(`no such file: ${path}`);
-      answered = false;
-      await withBoard(() => sendLoader(t, file, sleep));
+      await close();
+      try {
+        const d = theOne(await list());
+        await t.open(d.path);
+        await sendLoader(t, file, sleep);
+      } finally {
+        await close();
+      }
       say("Downloading bootloader succeeded.");
       await sleep(1e3);
     },
     async rfi(_a, say) {
-      answered = false;
-      const f = await withBoard(() => flashInfo(t));
-      answered = true;
+      const f = await onBoard(() => flashInfo(t));
+      if (who && !sameFlash(f, who.flash)) {
+        table2 = null;
+        checked = false;
+      }
+      who = { location: open.location, flash: f };
       say("Flash Info:");
       say(`	Manufacturer: ${makerName(f.maker)}, value=${f.maker.toString(16).toUpperCase().padStart(2, "0")}`);
       say(`	Flash Size: ${Math.floor(f.sectors / 2048)} MB`);
@@ -643,7 +706,8 @@ function createRockusbRunner(t, o) {
         if (magic === SPARSE_MAGIC) {
           const pieces = sparsePieces(src);
           if (pieces.some((p) => lba + p.sector + p.sectors > 4294967296)) throw new Error("the data does not fit a 32-bit sector number");
-          await withBoard(async () => {
+          await onBoard(async () => {
+            await beforeWriting();
             for (const p of pieces) await blocks("Write (sparse image)", lba + p.sector, p.sectors, async (at, n, index) => {
               await writeLba(t, at, p.read(index * SECTOR2, n * SECTOR2));
             });
@@ -652,18 +716,21 @@ function createRockusbRunner(t, o) {
           return;
         }
       }
-      await withBoard(() => blocks("Write", lba, sectors, async (at, n, index) => {
-        const pos = index * SECTOR2;
-        const want = Math.min(n * SECTOR2, src.size - pos);
-        const got = src.read(pos, want);
-        if (got.length !== want) throw new Error(`the image gave ${got.length} of ${want} bytes at ${pos}`);
-        let data = got;
-        if (want < n * SECTOR2) {
-          data = new Uint8Array(n * SECTOR2);
-          data.set(got);
-        }
-        await writeLba(t, at, data);
-      }));
+      await onBoard(async () => {
+        await beforeWriting();
+        await blocks("Write", lba, sectors, async (at, n, index) => {
+          const pos = index * SECTOR2;
+          const want = Math.min(n * SECTOR2, src.size - pos);
+          const got = src.read(pos, want);
+          if (got.length !== want) throw new Error(`the image gave ${got.length} of ${want} bytes at ${pos}`);
+          let data = got;
+          if (want < n * SECTOR2) {
+            data = new Uint8Array(n * SECTOR2);
+            data.set(got);
+          }
+          await writeLba(t, at, data);
+        });
+      });
       say("Write LBA from file (100%)");
     },
     // The partition table of a factory image, from its parameter.txt: both copies.
@@ -671,9 +738,10 @@ function createRockusbRunner(t, o) {
       const file = files.get(path);
       if (!file) throw new Error(`no such file: ${path}`);
       needsAnswer();
-      await withBoard(async () => {
-        const disk = (await flashInfo(t)).sectors;
+      await onBoard(async () => {
+        const disk = who.flash.sectors;
         const g = factoryGpt(new TextDecoder("latin1").decode(file), disk, random);
+        await beforeWriting();
         await writeLba(t, 0, g.primary);
         await writeLba(t, disk - 33, g.backup);
       });
@@ -685,8 +753,9 @@ function createRockusbRunner(t, o) {
       if (!file) throw new Error(`no such file: ${path}`);
       const data = loaderBlock(file);
       needsAnswer();
-      await withBoard(async () => {
+      await onBoard(async () => {
         if (!await takesNewLoader(t)) throw new Error("the board does not take this kind of boot loader");
+        await beforeWriting();
         await blocks("Boot loader", 64, data.length / SECTOR2, (at, n, index) => writeLba(t, at, data.subarray(index * SECTOR2, (index + n) * SECTOR2)));
       });
       say("Upgrading loader succeeded.");
@@ -698,25 +767,40 @@ function createRockusbRunner(t, o) {
       if (!sink) throw new Error(`no such file: ${path}`);
       if (sectors < 1) throw new Error("nothing to read");
       needsAnswer();
-      await withBoard(() => blocks("Read", lba, sectors, async (at, n) => {
-        sink.write((await readLba(t, at, n)).slice());
+      const first = lba === 0 && sectors >= TABLE_SECTORS && !wrote ? new Uint8Array(TABLE_SECTORS * SECTOR2) : null;
+      await onBoard(() => blocks("Read", lba, sectors, async (at, n) => {
+        const d = (await readLba(t, at, n)).slice();
+        if (first && at < TABLE_SECTORS) first.set(d.subarray(0, (TABLE_SECTORS - at) * SECTOR2), at * SECTOR2);
+        sink.write(d);
       }));
+      if (first) table2 = first;
       say("Read LBA to file (100%)");
     },
     async cs([code], say) {
       const n = num(code);
       needsAnswer();
-      if (!await withBoard(() => changeStorage(t, n))) throw new Error(`storage ${n} is not available`);
+      table2 = null;
+      if (!await onBoard(() => changeStorage(t, n))) throw new Error(`storage ${n} is not available`);
       say("Change Storage OK.");
     },
     async rd(_a, say) {
-      answered = false;
-      await withBoard(() => resetDevice(t));
+      needsAnswer();
+      try {
+        await onBoard(() => resetDevice(t));
+      } finally {
+        who = null;
+        table2 = null;
+        checked = false;
+        await close();
+      }
       say("Reset Device OK.");
     }
   };
   return {
+    wrote: () => wrote,
+    fault: () => fault,
     async run(args) {
+      noted.clear();
       const lines = [];
       const say = (l) => {
         lines.push(l);
@@ -732,7 +816,8 @@ function createRockusbRunner(t, o) {
         const line = `${args[0]} failed: ${String(e?.message ?? e)}`;
         lines.push(line);
         o.log(line);
-        if (quiet || e instanceof HelperGone) throw e;
+        if (e instanceof WrongBoard || e instanceof HelperGone) fault = String(e.message);
+        if (quiet || fault !== null) throw e;
         return { code: 1, lines };
       }
     },
@@ -758,6 +843,7 @@ export {
   HelperTransport,
   MAX_FRAME,
   OP,
+  WrongBoard,
   createRockusbRunner,
   isRequest,
   portExchange
