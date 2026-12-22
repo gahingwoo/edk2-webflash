@@ -191,6 +191,7 @@ Chrome and Edge ask before a public page may connect to 127.0.0.1; the links to
 the rules are in `src/helper.js`.
 
 Tests: `tests/helper_check.py` runs the real helper on Windows without a board,
+`tests/helper_page.py` the page with it in Chrome, and
 `tests/rockusb_web.py` the page against a simulated helper and board. For a
 real board, a run on the branch `win-rockusb-web` packs
 `edk2-webflash-rockusb-test-windows-x64` with the steps in it.

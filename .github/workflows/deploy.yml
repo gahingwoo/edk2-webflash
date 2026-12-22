@@ -80,14 +80,15 @@ jobs:
           ! objdump -p out/flash-helper.exe | grep -iE 'DLL Name: (libstdc|libgcc|libwinpthread|bcrypt)'
       - name: Run it without a board
         run: python -X utf8 tests/helper_check.py out/flash-helper.exe out/flash-helper-test.exe
-      - name: The board test's web server
+      - name: The board test's web server, and the page in Chrome with the helper
         run: |
-          mkdir -p t/site/src && cp helper/board-test/serve.ps1 t/ && cp index.html t/site/ && cp src/app.js t/site/src/
+          mkdir -p t/site && cp helper/board-test/serve.ps1 t/ && cp -r index.html src assets coi-serviceworker.js t/site/
           powershell -NoProfile -ExecutionPolicy Bypass -File t/serve.ps1 &
           for i in $(seq 20); do curl -sf http://localhost:8000/ -o got.html && break; sleep 1; done
           cmp got.html index.html
           curl -sfi 'http://localhost:8000/src/app.js?v=1' | grep -i 'content-type: text/javascript'
           [ "$(curl -s --path-as-is -o /dev/null -w '%{http_code}' 'http://localhost:8000/..%5cserve.ps1')" != 200 ]
+          CHROME='C:\Program Files\Google\Chrome\Application\chrome.exe' python -X utf8 tests/helper_page.py out/flash-helper-test.exe
       - uses: actions/upload-artifact@v4
         with:
           name: flash-helper
