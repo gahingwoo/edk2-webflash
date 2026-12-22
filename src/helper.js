@@ -89,6 +89,9 @@ export function bridge(ws, port, onGone) {
 export async function connectHelper({ port, token }, { onLog, onGone }) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`, [PROTOCOL, token]);
   ws.binaryType = 'arraybuffer';
+  // The helper ends with the connection. When the tab goes to another page the
+  // browser may keep this one, and leave the connection open: close it here.
+  window.addEventListener('pagehide', () => ws.close());
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
     ws.onclose = () => reject(new Error('no connection to the USB helper'));

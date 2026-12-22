@@ -62,7 +62,8 @@ check(wait(ws, "document.getElementById('notices').innerText.includes('No board 
 time.sleep(5)
 check(p.poll() is None and browser.evaluate(ws, "document.getElementById('notices').innerText.includes('No board is connected')"), 'it stays connected')
 ws.call('Page.navigate', url='about:blank')
-check(ended(p) == 0, 'the helper ends when the page is left')
+code = ended(p)
+check(code == 0, f'the helper ends when the page is left (exit {code})')
 
 # The largest message, as Chrome sends it, and what comes back.
 p, url = helper()
