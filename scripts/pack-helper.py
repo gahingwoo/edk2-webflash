@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Put the Windows helper on the site: the program, its source and notices,
 and helper.json with the size and SHA-256 the page shows.
 

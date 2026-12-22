@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 """Run the real Windows helper as far as it goes without a board: who may
 connect, what is refused, and when it ends. Windows only, standard library.
 

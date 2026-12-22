@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """The page on Windows through the USB helper, in headless Chrome that says it
 is on Windows, against tests/sim_helper.py. No board and no real helper.
 

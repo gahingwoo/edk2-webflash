@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 // Windows: the link between the page and the USB helper (helper/), a small
 // program on this computer that reaches the board through Rockchip's Rockusb
 // driver. WebUSB cannot use that driver. Off unless the address has ?rockusb=1.

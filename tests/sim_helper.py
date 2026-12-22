@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 """A stand-in for helper/flash-helper.exe with a simulated Rockchip board
 behind it, for tests/rockusb_web.py. Standard library only.
 

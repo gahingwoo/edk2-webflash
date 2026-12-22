@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
 # Build the Windows helper, x64, with MinGW-w64: g++ on PATH, as GitHub's
 # windows-2022 runners have it, or CXX.
 #   helper/build.sh OUTDIR              flash-helper.exe, for https://flash.gahingwoo.com

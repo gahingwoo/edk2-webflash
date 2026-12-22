@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 # Serves the page in "site" at http://localhost:8000/ for the board test,
 # to this computer only. Close the window to stop it.
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'site'))

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 """The page in Chrome with the real Windows helper, without a board. Windows
 only: Chrome's own handshake and frames must be what the helper accepts.
 The page must be served at http://localhost:8000/ (helper/board-test/serve.ps1).

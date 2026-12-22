@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 // The Rockusb runner in a worker, answering the same calls as worker.js does
 // for the WASM tool (mountBlob, umount, run, sleep), so runFlash() is the
 // same on Windows. The protocol is Maskrom Studio's (rockusb.js); this file
