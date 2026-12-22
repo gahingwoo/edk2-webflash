@@ -1,0 +1,2 @@
+# No line ending conversion: the scripts must stay as they are on Windows runners.
+* -text

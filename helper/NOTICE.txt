@@ -1,0 +1,14 @@
+flash-helper.exe lets https://flash.gahingwoo.com reach Rockchip boards on
+Windows through Rockchip's Rockusb driver. Licence: GPL-2.0, see LICENSE.
+
+Source: flash-helper.cpp, rockusb-core.h and build.sh, in
+flash-helper-source.zip beside the program and in the directory helper/ of
+https://github.com/gahingwoo/edk2-webflash.
+
+rockusb-core.h is src/helper/windows/rockusb-core.h of Maskrom Studio,
+https://github.com/gahingwoo/maskrom-studio, commit
+bcf3125d931d96e27635f363ce89945069f0d0a6.
+
+Parts of it come from rkflash, https://github.com/BuildSoftwareBetter/rkflash,
+commit eabd01370bf4c93f34d4510d0bedf115a9b7cbcf, (C) Copyright 2017 Fuzhou
+Rockchip Electronics Co., Ltd, Seth Liu, GPL-2.0-or-later.
