@@ -71,8 +71,7 @@ jobs:
 
       # Download libusb 1.0.29 (LGPL 2.1) and apply the Emscripten-specific patches.
       # patches/libusb: libusb e29f590 (in 1.0.30). 1.0.29 asks for 4096 bytes of
-      # configuration descriptor, which fails on Windows, and the board is left out
-      # of the list (libusb #1493).
+      # configuration descriptor, which some devices refuse (libusb #1493).
       - name: Download & patch libusb 1.0.29
         run: |
           mkdir -p _rktool/ref

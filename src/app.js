@@ -1,7 +1,7 @@
 // The page: a three-step PatternFly wizard around runFlash() in flash.js.
 import { createFlashWorker } from './proxy.js?v=WASM_HASH';
 import { BOARDS, boardById, customTarget, channelImage, withImage } from './boards.js?v=WASM_HASH';
-import { runFlash, isWindows, driverTrouble, accessDenied } from './flash.js?v=WASM_HASH';
+import { runFlash, isWindows, accessDenied } from './flash.js?v=WASM_HASH';
 import { t, tr, getLang, setLang, locale, applyStatic } from './i18n.js?v=WASM_HASH';
 
 const WORKER_URL = new URL('./worker.js?v=WASM_HASH', import.meta.url).href;
@@ -13,7 +13,6 @@ const STEP_KEYS = ['step.board', 'step.firmware', 'step.write'];
 const CHANNELS = ['stable', 'prerelease', 'ci'];
 const REPO_URL = 'https://github.com/gahingwoo/edk2-rk3576';
 const WINDOWS = isWindows();
-const ZADIG = '<a href="https://zadig.akeo.ie/" target="_blank" rel="noopener">Zadig</a>';
 
 const ICONS = {
   info: 'M16 1C7.729 1 1 7.729 1 16s6.729 15 15 15 15-6.729 15-15S24.271 1 16 1Zm1.5 22a1.5 1.5 0 1 1-3 0v-5.157l-.188.04a1.5 1.5 0 0 1-.625-2.934l1.956-.416c.112-.024.223-.032.333-.03l.024-.002a1.5 1.5 0 0 1 1.5 1.5v7Zm-.08-12.58c-.38.37-.89.58-1.42.58a1.998 1.998 0 0 1-1.851-2.76c.051-.13.11-.24.19-.35.07-.11.15-.21.25-.3.74-.75 2.08-.75 2.83 0 .09.09.17.19.24.3.08.11.14.22.189.35.05.12.09.24.11.37.03.13.04.26.04.39 0 .53-.21 1.04-.58 1.42Z',
@@ -295,12 +294,9 @@ function renderReview() {
   $('maskrom-steps').innerHTML = b.maskrom.map((s) => `<li>${esc(tr(s))}</li>`).join('');
   const link = (b.maskromNote ? esc(tr(b.maskromNote)) + ' ' : '')
     + (b.maskromLink ? `<a href="${esc(b.maskromLink.href)}" target="_blank" rel="noopener">${esc(tr(b.maskromLink.text))}</a>. ` : '');
-  $('maskrom-more').innerHTML = link + t(WINDOWS ? 'maskrom.moreWin' : 'maskrom.more', {
-    zadig: ZADIG,
+  $('maskrom-more').innerHTML = link + t('maskrom.more', {
     docs: `<a href="https://edk2-rk3576.gahingwoo.com/flash.html">${esc(t('maskrom.docs'))}</a>`,
   });
-  $('maskrom-win').innerHTML = WINDOWS ? winHint() : '';
-  $('maskrom-win').hidden = !WINDOWS;
   $('ack-block').hidden = state.targetId !== 'custom';
   $('ci-ack-block').hidden = !isCi;
 }
@@ -347,9 +343,9 @@ function onStdout(text) {
   if (m) setProgress(+m[1]);
 }
 
-// What a Windows user does when the browser cannot use the board.
+// Writing through MaskROM is off on Windows (flash.js runFlash refuses it too).
 function winHint() {
-  return alertHtml('info', t('win.title'), `<p>${t('win.hint', { zadig: ZADIG })}</p>`);
+  return alertHtml('warning', t('win.off'), `<p>${esc(t('win.driver'))}</p>`);
 }
 
 // The second device prompt needs its own click: show a button and wait for it.
@@ -377,7 +373,7 @@ function reconnect(request) {
 async function start() {
   const board = state.board;
   const target = currentTarget();
-  if (!state.rk || state.running || !board || !target) return;
+  if (WINDOWS || !state.rk || state.running || !board || !target) return;
   state.running = true;
   state.finished = false;
   $('run-block').hidden = false;
@@ -410,9 +406,8 @@ async function start() {
     const cancelled = err && err.name === 'NotFoundError';
     const denied = accessDenied(err);
     const message = cancelled ? t('run.noDevice.body') : denied ? t('run.denied') : (err.message || String(err));
-    const hint = WINDOWS && driverTrouble(err) ? `<p>${t('win.hint', { zadig: ZADIG })}</p>` : '';
     setProgress(null, t('run.stopped'));
-    $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'), `<p>${esc(message)}</p>${hint}`);
+    $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'), `<p>${esc(message)}</p>`);
     log('\n' + message, 'err');
     if (denied) log(String(err.message || err), 'dim');
     if (!cancelled) setLogOpen(true);
@@ -490,8 +485,9 @@ function render() {
   } else {
     label.textContent = state.running ? t('run.writing') : state.finished ? t('run.again') : t('run.connect');
     const needAck = needsAck();
-    next.disabled = state.running || !state.rk || !navigator.usb || needAck;
-    if (!navigator.usb) note = t('note.noUsb');
+    next.disabled = WINDOWS || state.running || !state.rk || !navigator.usb || needAck;
+    if (WINDOWS) note = t('win.off');
+    else if (!navigator.usb) note = t('note.noUsb');
     else if (state.toolError) note = t('note.toolError');
     else if (!state.rk) note = t('note.loading');
     else if (needAck) note = t('note.ack');
@@ -516,7 +512,9 @@ fetch('./firmware.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : n
   render();
 });
 
-if (!navigator.usb) {
+if (WINDOWS) {
+  setNotice('usb', () => winHint());
+} else if (!navigator.usb) {
   setNotice('usb', () => alertHtml('warning', t('notice.noUsb.title'), `<p>${esc(t('notice.noUsb.body'))}</p>`));
 } else if (!self.crossOriginIsolated) {
   // The service worker in index.html reloads the page once it is installed.

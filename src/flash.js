@@ -25,20 +25,12 @@ export function usbFilter(board) {
   return [{ vendorId: board.usb.vendorId, productId: board.usb.productId }];
 }
 
-// Windows binds a board in MaskROM to Rockchip's Rockusb driver, or to none,
-// and the browser can only use it through WinUSB.
+// Writing through MaskROM is off on Windows: there the board opens, but the
+// requests that follow fail. The cause is not known.
 export function isWindows(nav = globalThis.navigator) {
   return nav?.userAgentData?.platform === 'Windows' || /Windows/.test(nav?.userAgent || '');
 }
 
-// Whether a failed run may come from the board's driver on Windows: no device
-// chosen (it was not in the prompt), the browser refused to open it, or
-// rkdeveloptool could not talk to it when sending the loader.
-export function driverTrouble(err) {
-  if (!err) return false;
-  if (err.driver || err.name === 'NotFoundError') return true;
-  return accessDenied(err);
-}
 export function accessDenied(err) {
   return err?.name === 'SecurityError' || err?.name === 'NetworkError'
     || /access denied|unable to claim|claim interface|LIBUSB_ERROR_ACCESS/i.test(err?.message || '');
@@ -201,7 +193,8 @@ export async function checkDownload(blob, target) {
   }
 }
 
-export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
+export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
+  if (isWindows(nav)) throw new Error(t('win.off'));
   let loaderMount = null;
   let fwMount = null;
   const tailMounts = [];
@@ -254,7 +247,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui }) {
       ui.status(t('status.loader'));
       ui.log('\n$ rkdeveloptool db loader.bin');
       const db = await rk.run(['db', loaderMount.path]);
-      if (db.exitCode !== 0) throw Object.assign(new Error(t('flash.db', { code: db.exitCode })), { driver: true });
+      if (db.exitCode !== 0) throw new Error(t('flash.db', { code: db.exitCode }));
 
       // The board re-enumerates under the loader. WebUSB drops the old handle,
       // and a new requestDevice() needs a new click.

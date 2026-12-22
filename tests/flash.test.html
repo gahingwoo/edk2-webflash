@@ -7,7 +7,7 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, driverTrouble, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -166,23 +166,21 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   ok(!f.calls.some((c) => c.startsWith('wl')), 'db failure: wl is never run');
   ok(f.calls.filter((c) => c.startsWith('umount')).length === 2, 'db failure: both files are unmounted');
 }
-// The Windows driver hint: which failures get it.
+// Windows: no write through MaskROM, and nothing is downloaded or asked for.
 {
   ok(isWindows({ userAgentData: { platform: 'Windows' } }) && isWindows({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; ARM64)' }), 'Windows is recognised');
   ok(!isWindows({ userAgentData: { platform: 'Linux' }, userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' }) && !isWindows({ userAgent: 'Mozilla/5.0 (Macintosh)' }) && !isWindows({}), 'Linux and macOS are not Windows');
   const dom = (name, message) => Object.assign(new Error(message), { name });
   ok(accessDenied(dom('SecurityError', 'Access denied.')) && accessDenied(dom('NetworkError', 'Unable to claim interface.')), 'open() refused: access denied');
   ok(accessDenied(new Error('SecurityError: Access denied.')) && accessDenied(new Error('LIBUSB_ERROR_ACCESS')), 'access denied from the worker, as text');
-  ok(driverTrouble(dom('NotFoundError', 'No device selected.')) && driverTrouble(dom('SecurityError', 'Access denied.')), 'no device chosen, or refused: driver hint');
-  ok(!driverTrouble(new Error('The write failed')) && !driverTrouble(null) && !accessDenied(dom('NotFoundError', 'No device selected.')), 'other failures: no driver hint');
-  const f = fakes({ dbExit: 1 });
-  let e = null;
-  try { await runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }); } catch (x) { e = x; }
-  ok(e && driverTrouble(e) && !accessDenied(e), 'db failure: driver hint, message kept');
-  const g = fakes({ wlExit: 2 });
-  e = null;
-  try { await runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0] }); } catch (x) { e = x; }
-  ok(e && !driverTrouble(e), 'wl failure: no driver hint');
+  const win = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, linux = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' };
+  const f = fakes();
+  let fetched = 0;
+  await throws(() => runFlash({ ...f, fetchBlob: async (u) => { fetched++; return fetchBlob(u); }, board: cm5, target: cm5.targets[0], nav: win }), /not supported on Windows/, 'a write on Windows is refused');
+  ok(f.calls.length === 0 && fetched === 0, 'a refused write touches neither the board nor the network');
+  const g = fakes();
+  await runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0], nav: linux });
+  ok(g.calls.some((c) => c.startsWith('wl ')), 'the same write runs on Linux');
 }
 {
   const f = fakes();

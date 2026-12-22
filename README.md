@@ -7,8 +7,12 @@ It wraps [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) compil
 
 **Live: https://flash.gahingwoo.com/**
 
-Requires Chrome or Edge (WebUSB). No drivers on Linux and macOS.
-Windows: install WinUSB for the device with [Zadig](https://zadig.akeo.ie/).
+Requires Chrome or Edge (WebUSB) on Linux or macOS; no drivers needed.
+
+Writing through MaskROM is not supported on Windows for now. If you replaced the
+board's driver there, go back to Rockchip's: in Device Manager, uninstall the
+board (USB ID 2207) with the box that deletes the driver ticked, unplug it, then
+install Rockchip's DriverAssistant.
 
 New to these boards? Start at
 [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576#from-a-new-board-to-windows-or-linux)
