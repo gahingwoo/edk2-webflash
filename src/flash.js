@@ -11,7 +11,10 @@
 //                 picked the device again from a click }
 //
 // On Windows `rk` and `usb` come from helper.js: a runner over Rockchip's
-// Rockusb driver, and a `usb` that finds the board without a prompt.
+// Rockusb driver, and a `usb` that finds the board without a prompt. There
+// the size is compared with the flash before the first write, the board is
+// checked to be the same one before each write, and what was written is read
+// back and compared. runFlash() then resolves with { checked, total } bytes.
 //
 // Resolves when the board has been told to reset; throws with a message for
 // the user otherwise. Nothing is written before the checks in prepare(),
@@ -197,12 +200,26 @@ export async function checkDownload(blob, target) {
   }
 }
 
+// Rockchip's loaders give filler instead of data for reads past the first
+// 32 MiB of the storage (seen on the RK3576), so only that much is compared.
+const READABLE_SECTORS = 32 * 1048576 / SECTOR;
+
+// The bytes a write covers on the storage. An Android sparse image is
+// unpacked while it is written: its header says how large it becomes.
+export async function writtenSize(blob) {
+  const v = new DataView(await blob.slice(0, 28).arrayBuffer());
+  if (v.byteLength < 28 || v.getUint32(0, true) !== 0xed26ff3a) return { bytes: Math.ceil(blob.size / SECTOR) * SECTOR, sparse: false };
+  return { bytes: v.getUint32(12, true) * v.getUint32(16, true), sparse: true };
+}
+
 export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
   if (isWindows(nav) && !usb.waitForLoader) throw new Error(t('win.off'));
   const tool = rk.toolName || 'rkdeveloptool';
   let loaderMount = null;
   let fwMount = null;
   const tailMounts = [];
+  let began = false; // the first write was started
+  let result;
   try {
     // Downloads start now and run while the user picks the device. A custom
     // file is a File handle already; it is read as it is written.
@@ -274,18 +291,52 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     // The parts after the settings first: the FIT header that points at
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
-    for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
+    const writes = [...tailMounts, { lba: target.lba, mount: fwMount }];
+    if (usb.checkBoard) {
+      const blobs = [...tail.map((r) => fwBlob.slice(r.start, r.end)), part];
+      for (const [i, w] of writes.entries()) Object.assign(w, await writtenSize(blobs[i]));
+      const flash = usb.flashSectors() * SECTOR;
+      const end = Math.max(...writes.map((w) => w.lba * SECTOR + w.bytes));
+      ui.log(`Flash: ${flash} bytes. The write ends at byte ${end}.`);
+      if (end > flash) throw new Error(t('flash.tooLarge', { storage: tr(board.storage), end, flash }));
+    }
+    for (const { lba, mount } of writes) {
+      if (usb.checkBoard) await usb.checkBoard();
+      began = true;
       ui.log(`\n$ ${tool} wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
-      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) }));
+      if (wl.exitCode !== 0) throw new Error(t(usb.checkBoard ? 'flash.wlHelper' : 'flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) }));
+    }
+
+    if (usb.checkBoard) {
+      ui.status(t('status.reading'));
+      result = { checked: 0, total: 0 };
+      for (const w of writes) {
+        result.total += w.bytes;
+        const sectors = w.sparse ? 0 : Math.min(w.bytes / SECTOR, READABLE_SECTORS - w.lba);
+        if (sectors <= 0) continue;
+        await usb.checkBoard();
+        ui.log(`\n$ ${tool} rl ${w.lba} ${sectors}, compared with ${w.mount.path.split('/').pop()}`);
+        const c = await rk.compare(w.mount, w.lba, sectors);
+        if (c.exitCode !== 0) throw new Error(t('flash.unread', { storage: tr(board.storage) }));
+        if (c.differs != null) throw new Error(t('flash.differs', { storage: tr(board.storage), lba: c.differs }));
+        result.checked += sectors * SECTOR;
+      }
+      ui.log(`Read back and compared: ${result.checked} of ${result.total} bytes, no difference.`
+        + (result.checked < result.total ? ' The rest could not be checked.' : ''));
     }
 
     ui.log(`\n$ ${tool} rd`);
     await rk.run(['rd']);
     ui.progress(100);
+  } catch (err) {
+    if (usb.checkBoard && began) throw new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`);
+    if (usb.checkBoard && err.beforeWrite) throw new Error(t('flash.nothing', { why: err.message }));
+    throw err;
   } finally {
     if (loaderMount) await rk.umount(loaderMount).catch(() => {});
     if (fwMount) await rk.umount(fwMount).catch(() => {});
     for (const { mount } of tailMounts) await rk.umount(mount).catch(() => {});
   }
+  return result;
 }

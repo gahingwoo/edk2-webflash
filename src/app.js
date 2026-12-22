@@ -475,6 +475,11 @@ function reconnect(request) {
   });
 }
 
+// What the read-back on the Rockusb way covered.
+function checkedText({ checked, total }) {
+  return checked === total ? t('run.checked.all') : checked ? t('run.checked.part', { mib: (checked / 1048576).toFixed(0) }) : t('run.checked.none');
+}
+
 async function start() {
   const board = state.board;
   const target = currentTarget();
@@ -487,7 +492,7 @@ async function start() {
   setProgress(0, t('run.starting'));
   render();
   try {
-    await runFlash({
+    const checked = await runFlash({
       rk: state.rk,
       usb: HELPER ? helperUsb(state.rk) : navigator.usb,
       fetchBlob: async (url) => {
@@ -504,7 +509,7 @@ async function start() {
       ui: { status: (t) => setProgress(null, t), log, progress: (p) => setProgress(p), reconnect },
     });
     setProgress(100, t('run.written'));
-    $('run-alert').innerHTML = alertHtml('success', t('run.written'), `<p>${esc(tr(target.done))}</p>`);
+    $('run-alert').innerHTML = alertHtml('success', t('run.written'), `<p>${esc(tr(target.done))}</p>${checked ? `<p>${esc(checkedText(checked))}</p>` : ''}`);
     log('\n' + tr(target.done));
     state.finished = true;
   } catch (err) {

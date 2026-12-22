@@ -7,7 +7,7 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, writtenSize, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
 import { parseLink, flagOn, boardStatus, helperUsb } from '../src/helper.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
@@ -190,22 +190,24 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   ok(parseLink(`50123,${token}`)?.port === 50123 && parseLink(`50123,${token}`).token === token, 'helper link: port and token');
   ok([null, '', token, `80,${token}`, `65536,${token}`, `50123,${token}0`, `50123,${token.toUpperCase()}`, `50123,${token}@example.com`, `1.2.3.4:50123,${token}`].every((x) => parseLink(x) === null), 'helper link: anything else is refused');
   ok(flagOn('?rockusb=1') && !flagOn('') && !flagOn('?rockusb=0') && !flagOn('?rockusb'), 'the flag is ?rockusb=1 only');
-  const dev = (service, pid = 0x350e, instance = 'USB\\VID_2207&PID_350E\\ROCKCHIP') => ({ service, pid, instance });
+  const dev = (service, pid = 0x350e, instance = 'USB\\VID_2207&PID_350E\\ROCKCHIP') => ({ service, pid, instance, location: 'Port_#0001.Hub_#0001' });
   ok(boardStatus([dev('WinUSB', 0x350a), dev('Rockusb')], 0x350e).status === 'ready' && boardStatus([], 0x350e).status === 'none', 'board status: the one on Rockusb counts');
 
   const win = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' };
   // rfi answers from its `answers`th time on; the listing always has a serial number, as after `db`.
-  const helped = (answers, extra) => {
+  const helped = (answers, extra = {}) => {
     const f = fakes(extra);
     let asked = 0;
     const rk = { ...f.rk, toolName: 'Rockusb',
-      call: async (m) => (m === 'devices' ? { devices: [dev('Rockusb')] } : {}),
-      run: async (a) => { if (a[0] !== 'rfi') return f.rk.run(a); f.calls.push('rfi'); return { exitCode: ++asked >= answers ? 0 : 1 }; } };
+      call: async (m) => (m === 'devices' ? { devices: [{ ...dev('Rockusb'), ...extra.device?.(asked) }] } : {}),
+      compare: async (m, lba, sectors) => { f.calls.push(`compare ${lba} ${sectors}`); return extra.compare ?? { exitCode: 0, differs: null }; },
+      run: async (a) => { if (a[0] !== 'rfi') return f.rk.run(a); f.calls.push('rfi'); return { exitCode: ++asked >= answers ? 0 : 1, lines: ['Flash Info:', `\tFlash Size: ${extra.sectors?.(asked) ?? 121110528} Sectors`] }; } };
     return { ...f, rk, usb: helperUsb(rk, { sleep: async () => {} }), nav: win, fetchBlob, board: cm5, target: cm5.targets[0] };
   };
   const f = helped(3);
-  await runFlash(f);
-  ok(f.calls.map((c) => c.split(' ')[0]).join(' ') === 'rfi db rfi rfi wl rd umount umount', 'helper: a serial number is not taken for a loader; the write waits for rfi: ' + f.calls.join(' | '));
+  const done = await runFlash(f);
+  ok(done.checked === 32 * MIB && done.total === 32 * MIB && f.calls.includes('compare 0 65536'), 'helper: the whole image is read back');
+  ok(f.calls.map((c) => c.split(' ')[0]).join(' ') === 'rfi db rfi rfi rfi wl rfi compare rd umount umount', 'helper: a serial number is not taken for a loader; the write waits for rfi: ' + f.calls.join(' | '));
   const g = helped(1);
   await runFlash(g);
   ok(!g.calls.some((c) => c.startsWith('db')) && g.calls.some((c) => c.startsWith('wl')), 'helper: rfi answers at once, no db');
@@ -215,6 +217,32 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   const w = helped(1, { wlExit: 1 });
   await throws(() => runFlash(w), /Rockusb wl, exit 1/, 'helper: a failed write is reported');
   ok(!w.calls.includes('rd'), 'helper: a failed write does not reset the board');
+  // `n` is the number of rfi so far: 1 when the board is found, 2 before the write, 3 before the read-back.
+  for (const [name, extra, re, wrote] of [
+    ['another product ID', { device: (n) => (n >= 1 ? { pid: 0x350a } : {}) }, /changed.*Nothing was written/, false],
+    ['another flash size', { sectors: (n) => (n >= 2 ? 1e6 : 2e6) }, /changed.*Nothing was written/, false],
+    ['another port after the write', { device: (n) => (n >= 2 ? { location: 'Port_#0002.Hub_#0001' } : {}) }, /changed.*as partly written/, true],
+    ['no flash size', { sectors: () => 0 }, /how large.*Nothing was written/, false],
+    ['a flash one sector too small', { sectors: () => 65535 }, /does not fit.*Nothing was written/, false],
+    ['a difference in the read-back', { compare: { exitCode: 0, differs: 77 } }, /sector 77.*as partly written/, true],
+    ['a read-back that fails', { compare: { exitCode: 1, differs: null } }, /could not be read back.*as partly written/, true],
+  ]) {
+    const x = helped(1, extra);
+    await throws(() => runFlash(x), re, `helper: ${name}`);
+    ok(x.calls.some((c) => c.startsWith('wl')) === wrote && !x.calls.includes('rd'), `helper: ${name}: ${wrote ? 'not reset' : 'not written'}`);
+  }
+  const y = helped(1, { sectors: () => 65536 });
+  await runFlash(y);
+  ok(y.calls.some((c) => c.startsWith('wl')), 'helper: an image as large as the flash fits');
+  const keep = helped(1);
+  const kept = await runFlash({ ...keep, board: tspi, target: tspi.targets.find((q) => q.id === 'uefi-keep') });
+  ok(keep.calls.includes('compare 64 43584') && kept.checked === kept.total, 'helper: keep the partitions: its sectors are read back');
+  const sparse = new Uint8Array(4096), sv = new DataView(sparse.buffer);
+  sv.setUint32(0, 0xed26ff3a, true); sv.setUint32(12, 4096, true); sv.setUint32(16, 1e6, true);
+  ok((await writtenSize(new Blob([sparse]))).bytes === 4096e6 && (await writtenSize(new Blob([new Uint8Array(513)]))).bytes === 1024, 'the size on the storage: a sparse image unpacked, others in whole sectors');
+  const z = helped(1);
+  const unread = await runFlash({ ...z, target: customTarget(new File([sparse], 's.img')) });
+  ok(unread.checked === 0 && !z.calls.some((c) => c.startsWith('compare')), 'helper: a sparse image is not compared, and that is reported');
 }
 // The image is read in pieces, past 4 GiB too. In a worker, as on the page.
 {

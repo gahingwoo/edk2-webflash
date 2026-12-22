@@ -187,6 +187,11 @@ helper/rockusb-core.h  the driver side: Maskrom Studio's file, do not edit
 They are kept here, not fetched at deploy time, so that the hourly deploy needs
 neither the other repository nor npm; a workflow compares them with that commit.
 
+On this way the image must fit the flash size the board reports, the board must
+stay the same one (product ID, USB port, flash size), and what was written is
+read back and compared before the reset. Only the first 32 MiB of the storage
+can be read reliably; for a larger file the page says the rest was not checked.
+
 Chrome and Edge ask before a public page may connect to 127.0.0.1; the links to
 the rules are in `src/helper.js`.
 

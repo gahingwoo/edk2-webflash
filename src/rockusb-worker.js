@@ -12,6 +12,8 @@ const PIECE = 4 * 1024 * 1024;
 let transport = null;
 let runner = null;
 let productId = null; // the USB product ID of the chosen board: no other one is opened
+let location = null;  // its USB port, once its loader has answered: nor is one on another port
+let listed = [];
 let writing = null;   // { total, done, shown } in bytes, while `wl` runs
 const mounts = new Map(); // path -> { blob, source }
 let next = 1;
@@ -36,10 +38,11 @@ export function blobSource(blob) {
 
 function guarded(inner) {
   return {
-    list: () => inner.list(),
+    async list() { return (listed = await inner.list()); },
     async open(path) {
       const pid = parseInt(/pid_([0-9a-f]{4})/i.exec(path)?.[1] || '', 16);
       if (pid !== productId) throw new Error('the connected board is not the chosen one');
+      if (location !== null && listed.find((d) => d.path === path)?.location !== location) throw new Error('the board is on another USB port than before');
       await inner.open(path);
     },
     vendor: (...a) => inner.vendor(...a),
@@ -63,7 +66,7 @@ const methods = {
     runner = createRockusbRunner(transport, { log: emit });
     return {};
   },
-  expect(p) { productId = p.productId; return {}; },
+  expect(p) { productId = p.productId; location = p.location ?? null; return {}; },
   async devices() { return { devices: await transport.list() }; },
   mountBlob({ name, blob }) {
     const dir = `/${next++}`, path = `${dir}/${name}`;
@@ -83,7 +86,30 @@ const methods = {
       real[real.length - 1] = (m.source ??= runner.mountSource(blobSource(m.blob)));
     }
     writing = real[0] === 'wl' && m ? { total: m.blob.size, done: 0, shown: -1 } : null;
-    try { return { exitCode: (await runner.run(real)).code }; } finally { writing = null; }
+    try {
+      const r = await runner.run(real);
+      return { exitCode: r.code, lines: r.lines };
+    } finally { writing = null; }
+  },
+  // Reads sectors back and compares them with the mounted file, whose last
+  // sector was filled with zeros. `differs`: the first sector that is not the same.
+  async compare({ path, lba, sectors }) {
+    const m = mounts.get(path);
+    const source = blobSource(m.blob);
+    let at = 0, differs = null, shown = -1;
+    const sink = runner.mountSink({
+      write(chunk) {
+        const want = source.read(at, Math.min(chunk.length, m.blob.size - at));
+        for (let i = 0; differs === null && i < chunk.length; i++) {
+          if (chunk[i] !== (i < want.length ? want[i] : 0)) differs = lba + Math.floor((at + i) / 512);
+        }
+        at += chunk.length;
+        const percent = Math.min(99, Math.floor((at * 100) / (sectors * 512)));
+        if (percent !== shown) emit(`Read back (${shown = percent}%)`);
+      },
+    });
+    const { code } = await runner.run(['rl', String(lba), String(sectors), sink]);
+    return { exitCode: code === 0 && at !== sectors * 512 ? 1 : code, differs };
   },
   async sleep({ ms }) { await new Promise((ok) => setTimeout(ok, ms)); return {}; },
 };

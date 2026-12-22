@@ -97,8 +97,8 @@ export async function connectHelper({ port, token }, { onLog, onGone }) {
     ws.onclose = () => reject(new Error('no connection to the USB helper'));
   });
   const channel = new MessageChannel();
-  let tool = null;
-  bridge(ws, channel.port1, (why) => { onLog(why); onGone(); });
+  let tool = null, lost = false;
+  bridge(ws, channel.port1, (why) => { lost = true; onLog(why); onGone(); });
   tool = await createFlashWorker({ workerUrl: WORKER_URL, init: { port: channel.port2 }, transfer: [channel.port2], onStdout: onLog, onStderr: onLog });
 
   let wrote = false;
@@ -113,6 +113,17 @@ export async function connectHelper({ port, token }, { onLog, onGone }) {
         // Every sector was confirmed before the reset: only the restart is missing.
         if (args[0] === 'rd') return { exitCode: 1 };
         throw new Error(t(wrote ? 'helper.lost.writing' : 'helper.lost.before'));
+      }
+    },
+    async call(method, params) {
+      try { return await tool.call(method, params); } catch (e) {
+        throw lost ? new Error(t(wrote ? 'helper.lost.writing' : 'helper.lost.before')) : e;
+      }
+    },
+    async compare({ path }, lba, sectors) {
+      try { return await tool.call('compare', { path, lba, sectors }); } catch (e) {
+        onLog(e.message);
+        throw new Error(t('helper.lost.writing'));
       }
     },
     newJob() { wrote = false; },
@@ -136,15 +147,53 @@ export function boardStatus(devices, productId) {
 // Whether the loader runs is known only from an answer to rfi; a serial
 // number or "Loader" in a listing proves nothing.
 export function helperUsb(rk, { sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), timeout = 20000 } = {}) {
-  const loaderRuns = async () => (await rk.run(['rfi'])).exitCode === 0;
+  // The board as it was when its loader first answered. Its port before the
+  // loader is not compared: the board comes back as another USB device.
+  let productId = null, board = null;
+  const flashSize = async () => {
+    const r = await rk.run(['rfi']);
+    if (r.exitCode !== 0) return null;
+    return Number(/Flash Size:\s*(\d+)\s*Sectors/.exec((r.lines || []).join('\n'))?.[1] || 0);
+  };
+  const present = async () => {
+    const { devices } = await rk.call('devices');
+    const usable = devices.filter((d) => d.service.toLowerCase() === 'rockusb');
+    return usable.length === 1 ? usable[0] : null;
+  };
+  const beforeWrite = (text) => Object.assign(new Error(text), { beforeWrite: true });
+  async function loaderRuns() {
+    const before = await present();
+    const sectors = before && await flashSize();
+    if (sectors === null) return false;
+    const d = await present();
+    if (!d) return false;
+    if (d.pid !== productId || d.location !== before.location) throw beforeWrite(t('helper.changed', { what: d.location }));
+    if (!sectors) throw beforeWrite(t('helper.noSize'));
+    board = { pid: d.pid, location: d.location, sectors };
+    await rk.call('expect', { productId, location: d.location });
+    return true;
+  }
   return {
-    async requestDevice({ filters: [{ productId }] }) {
+    flashSectors: () => board.sectors,
+    // The same board as when the loader answered: product ID, port and flash size.
+    async checkBoard() {
+      let what = null;
+      const d = await present();
+      if (!d) what = '-';
+      else if (d.pid !== board.pid) what = `USB ID ${d.pid.toString(16)}`;
+      else if (d.location !== board.location) what = d.location;
+      else {
+        const sectors = await flashSize();
+        if (sectors !== board.sectors) what = `rfi: ${sectors ?? '-'}`;
+      }
+      if (what) throw beforeWrite(t('helper.changed', { what }));
+    },
+    async requestDevice({ filters: [filter] }) {
       rk.newJob?.();
-      let devices;
-      try {
-        await rk.call('expect', { productId });
-        ({ devices } = await rk.call('devices'));
-      } catch (e) { throw new Error(t('helper.lost.before')); }
+      productId = filter.productId;
+      board = null;
+      await rk.call('expect', { productId });
+      const { devices } = await rk.call('devices');
       const s = boardStatus(devices, productId);
       if (s.status !== 'ready') throw new Error(t('flash.nothing', { why: t(`helper.board.${s.status}`, s) }));
       return { productName: 'Rockchip', productId, loaderRuns: await loaderRuns() };

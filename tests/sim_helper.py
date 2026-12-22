@@ -19,8 +19,10 @@ IFACE = '{a5dcbf10-6530-11d2-901f-00c04fb951ed}'
 
 
 class Board:
-    def __init__(self, pid=0x350e, service='Rockusb', loader=False, sectors=1 << 24):
+    def __init__(self, pid=0x350e, service='Rockusb', loader=False, sectors=1 << 24, port=1, corrupt=None):
         self.pid, self.service, self.loader, self.sectors = pid, service, loader, sectors
+        self.port = port
+        self.corrupt = corrupt    # a sector that reads back wrong
         self.back_at = 0          # until then the board is off the bus
         self.sent = {0x471: b'', 0x472: b''}
         self.data = {}            # lba of a block -> its bytes
@@ -29,7 +31,16 @@ class Board:
         self.opened = False
 
     def path(self):
-        return rf'\\?\usb#vid_2207&pid_{self.pid:04x}#5&1&0&1#{IFACE}'
+        return rf'\\?\usb#vid_2207&pid_{self.pid:04x}#5&1&0&{self.port}#{IFACE}'
+
+    def sector(self, s):
+        if s == self.corrupt:
+            return b'\x5a' * 512
+        for start in (s, s & ~127):  # writes come in blocks of 128 sectors from sector 0
+            block = self.data.get(start)
+            if block and (s - start) * 512 < len(block):
+                return block[(s - start) * 512:][:512]
+        return bytes(512)
 
     def image(self, lba, sectors):
         out = bytearray()
@@ -56,6 +67,8 @@ class Helper:
     def __init__(self, origin, boards=(), short_at=None, drop_at=None):
         self.origin, self.boards, self.short_at, self.drop_at = origin, list(boards), short_at, drop_at
         self.token = secrets.token_hex(32)
+        self.rfi = 0
+        self.after_rfi = None     # called with the number of rfi answered so far
         self.refused = []
         self.connected = False
         self.ended = threading.Event()
@@ -152,7 +165,7 @@ class Helper:
         if op == b'H':
             return ok(b'maskrom-studio-rockusb 1')
         if op == b'L':
-            return ok(''.join(f'{b.path()}\t{b.service}\tUSB\\VID_2207&PID_{b.pid:04X}\\5&1&0&1\tPort_#0001.Hub_#0001\n'
+            return ok(''.join(f'{b.path()}\t{b.service}\tUSB\\VID_2207&PID_{b.pid:04X}\\5&1&0&{b.port}\tPort_#{b.port:04}.Hub_#0001\n'
                               for b in self._present()).encode())
         if op == b'O':
             self.board = next((b for b in self._present() if b.path() == m[1:].decode() and b.service == 'Rockusb'), None)
@@ -183,6 +196,9 @@ class Helper:
             lba, count = struct.unpack('>I', cbw[17:21])[0], struct.unpack('>H', cbw[22:24])[0]
             status = b'USBS' + tag + bytes(5)
             if code == 0x1a:
+                self.rfi += 1
+                if self.after_rfi:
+                    self.after_rfi(self.rfi)
                 return ok(status + struct.pack('<IH', b.sectors, 1024) + bytes([4, 0, 40, 0, 1]))
             if code == 0x15:
                 assert len(data) == count * 512 and not into
@@ -193,6 +209,11 @@ class Helper:
                 b.data[lba] = data
                 b.written += len(data)
                 return ok(status)
+            if code == 0x14:
+                assert into == count * 512 and not data
+                # Filler past the first 32 MiB, as RK3576 loaders were seen to give.
+                out = b''.join(b'\xcc' * 512 if s >= 65536 else b.sector(s) for s in range(lba, lba + count))
+                return ok(status + out)
             if code == 0xff:
                 b.resets += 1
                 b.back_at = time.time() + 3600

@@ -173,6 +173,7 @@ with connected(h) as p:
     log = p.js("document.getElementById('log').textContent")
     check(b.image(0, len(IMAGE) // 512) == IMAGE and b.written == len(IMAGE), 'whole write: the storage holds the image, each sector written once')
     check(len(b.sent[0x471]) > 1000 and len(b.sent[0x472]) > 1000 and b.resets == 1, 'whole write: loader sent, board reset')
+    check('Everything written was read back' in p.text('run-alert') and 'Read back and compared: 33554432 of 33554432 bytes' in log, 'whole write: read back, all of it')
     check('$ Rockusb db' in log and '$ Rockusb wl 0' in log and 'rkdeveloptool' not in log, 'whole write: the log names the way used')
     check(h.largest < 70000, f'whole write: 64 KiB of data per message (largest {h.largest} bytes)')
 check(h.ended.wait(5), 'closing the page ends the connection')
@@ -199,6 +200,45 @@ with connected(h) as p:
     log = p.js("document.getElementById('log').textContent")
     check('send the data' in log and '32768 bytes transferred' in log and 'stopped at sector 10240' in log, 'a short write: the log has the step, the bytes and the sector')
 h.close()
+
+# What is read back is not what was written.
+b = Board(corrupt=40000)
+h = Helper(ORIGIN, [b])
+with connected(h) as p:
+    p.review()
+    p.click('next')
+    p.write()
+    said = p.finished() == 'Stopped' and p.text('run-alert')
+    check(said and 'sector 40000' in said and 'as partly written' in said and b.resets == 0, f'a difference in the read-back is a failure: {said}')
+h.close()
+
+# Too large for the storage.
+b = Board(sectors=32 * MIB // 512 - 1)
+h = Helper(ORIGIN, [b])
+with connected(h) as p:
+    p.review()
+    p.click('next')
+    p.write()
+    said = p.finished() == 'Stopped' and p.text('run-alert')
+    check(said and 'does not fit' in said and 'Nothing was written' in said and b.written == 0, f'an image larger than the flash: {said}')
+h.close()
+
+# Another board takes its place: after the loader answered, and between the check and the write.
+for nth, words in [(1, 'Nothing was written'), (2, 'as partly written')]:
+    b, other = Board(loader=True), Board(loader=True, port=2)
+    h = Helper(ORIGIN, [b])
+
+    def swap(n, h=h, other=other, nth=nth):
+        if n == nth:
+            h.boards = [other]
+    h.after_rfi = swap
+    with connected(h) as p:
+        p.review()
+        p.click('next')
+        p.write()
+        said = p.finished() == 'Stopped' and p.text('run-alert')
+        check(said and words in said and b.written == other.written == 0, f'a board swapped after answer {nth} is not written: {said}')
+    h.close()
 
 # The connection is lost in the middle.
 b = Board()
@@ -251,6 +291,26 @@ with tempfile.TemporaryDirectory() as d:
         p.write()
         check(p.finished() == 'Stopped' and b.written == 200 * MIB and b.image(0, len(IMAGE) // 512) == IMAGE, 'a 5 GB file is read in pieces while it is written')
         check('of 5000000512 bytes' in p.js("document.getElementById('log').textContent"), 'a 5 GB file: the size is right, rounded up to a sector')
+    h.close()
+
+# A file of 40 MiB: only its first 32 MiB can be read back.
+with tempfile.TemporaryDirectory() as d:
+    name = os.path.join(d, 'forty.img')
+    with open(name, 'wb') as f:
+        f.write(IMAGE + IMAGE[:8 * MIB])
+    b = Board(loader=True)
+    h = Helper(ORIGIN, [b])
+    with connected(h) as p:
+        p.review('custom')
+        root = p.ws.call('DOM.getDocument')['root']['nodeId']
+        node = p.ws.call('DOM.querySelector', nodeId=root, selector='#file-input')['nodeId']
+        p.ws.call('DOM.setFileInputFiles', nodeId=node, files=[name])
+        p.wait("document.getElementById('file-name').textContent.includes('forty.img')", 'the file')
+        p.click('next')
+        p.click('ack')
+        p.write()
+        said = p.finished() == 'Written' and p.text('run-alert')
+        check(said and 'Only the first 32 MiB' in said and 'could not be checked' in said and b.written == 40 * MIB, f'past 32 MiB the page says it is not checked: {said}')
     h.close()
 
 # The browser's permission for local addresses.
