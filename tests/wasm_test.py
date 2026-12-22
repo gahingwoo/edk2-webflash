@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
 """Run tests/wasm.test.html in headless Chrome: the WASM rkdeveloptool in
 dist/ writes a simulated board. Serves the repository with the headers that
 coi-serviceworker.js adds on the site.
