@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 // src/worker.js with a pretend board as its navigator.usb, for
 // wasm.test.html. The board's options are in the address, as JSON; what the
 // board holds is asked over a BroadcastChannel named there.

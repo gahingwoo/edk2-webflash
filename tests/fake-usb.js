@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 // A pretend RK3576 board on WebUSB for tests/wasm.test.html, from Maskrom
 // Studio (https://github.com/gahingwoo/maskrom-studio, test/fake-rockchip.ts
 // at d161aad, GPL-2.0), compiled to JavaScript. It speaks the part of the
