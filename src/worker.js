@@ -20,6 +20,7 @@
 
 let mod = null;
 let mountSeq = 0;
+let lines = []; // what the running command printed
 
 function reply(id, data) {
   self.postMessage({ id, type: 'ok', data });
@@ -86,6 +87,7 @@ self.addEventListener('message', async ({ data: msg }) => {
             if (text === lastProgressLine) return;
             lastProgressLine = text;
           }
+          lines.push(text);
           emit('stdout', text);
         }
 
@@ -122,8 +124,9 @@ self.addEventListener('message', async ({ data: msg }) => {
 
       case 'run': {
         if (!mod) throw new Error('Worker not initialized');
+        lines = [];
         const exitCode = Number((await callMain(params.args)) ?? 0);
-        reply(id, { exitCode });
+        reply(id, { exitCode, lines });
         break;
       }
 

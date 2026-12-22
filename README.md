@@ -121,6 +121,7 @@ assets/patternfly/    the PatternFly parts the page uses, built by build.sh
 scripts/bundle-firmware.py   downloads the UEFI images at deploy time
 tests/flash.test.html browser tests of src/flash.js against fakes
 tests/browser.py      runs those tests in headless Chrome (CI), or takes a screenshot
+tests/wasm_test.py    the WASM build writes a simulated board, in headless Chrome (CI)
 tests/test_bundle.py  tests of the bundler's channel choice
 dist/                 CI-built artefacts (not in tree)
   rkdeveloptool.js    Emscripten glue
@@ -148,8 +149,9 @@ The write sequence (MaskROM path):
    check sizes, mount the Blobs into WASM WORKERFS
 4. rkdeveloptool db: send the SPL loader; the SoC resets into loader mode
 5. The user clicks Choose the board: requestDevice() again
-6. rkdeveloptool wl <sector>: stream the image to the SPI NOR or the eMMC
-7. rkdeveloptool rd: reset
+6. rkdeveloptool rfi: the image must fit the size the board reports
+7. rkdeveloptool wl <sector>: stream the image to the SPI NOR or the eMMC
+8. rkdeveloptool rd: reset
 ```
 
 **Threading model:** rkdeveloptool is compiled with ASYNCIFY (no pthreads).
@@ -176,6 +178,9 @@ component, add it there and run the script again. Do not edit
 `patternfly-flash.css` by hand.
 
 ## Building
+
+`patches/rkdeveloptool` holds our change to rkdeveloptool: it took every status
+of a command except 1 for success; now only 0 is.
 
 Requires Emscripten 3.1.48 and CMake. See [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) for the exact steps. CI tests and builds every branch and deploys `main` to GitHub Pages.
 
