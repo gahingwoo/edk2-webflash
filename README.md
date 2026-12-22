@@ -14,6 +14,9 @@ board's driver there, go back to Rockchip's: in Device Manager, uninstall the
 board (USB ID 2207) with the box that deletes the driver ticked, unplug it, then
 install Rockchip's DriverAssistant.
 
+A way to write from x64 Windows through Rockchip's own driver is being built
+and is not open: see [Windows](#windows).
+
 New to these boards? Start at
 [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576#from-a-new-board-to-windows-or-linux)
 ([简体中文](https://github.com/gahingwoo/edk2-rk3576/blob/main/README.zh-CN.md)):
@@ -157,6 +160,41 @@ The WASM module runs in a Dedicated Worker for WORKERFS access.
 `coi-serviceworker.js` enables `SharedArrayBuffer` so libusb can use
 `Atomics.waitAsync` instead of a spin-poll, keeping ASYNCIFY fiber state intact.
 
+## Windows
+
+Not open for users: it shows only with `?rockusb=1` in the address, and no
+board has been written this way yet.
+
+A page cannot reach Rockchip's Rockusb driver through WebUSB, so a small x64
+program, `flash-helper.exe` (`helper/`), carries the USB requests. It listens
+on 127.0.0.1, opens the page with its port and a random token after `#`, and
+takes one WebSocket connection, with the exact Origin, Host and token. It ends
+with that connection. It carries out a fixed list of requests, only on devices
+with vendor ID 2207 on the Rockusb driver. Windows on Arm stays blocked:
+Rockchip has no driver for it.
+
+The page runs the same `runFlash()`, with these in place of the WASM tool:
+
+```
+src/helper.js          the connection, and the board's status
+src/rockusb-worker.js  the runner, reading the image in pieces
+src/rockusb.js         the protocol: built from Maskrom Studio, do not edit
+helper/rockusb-core.h  the driver side: Maskrom Studio's file, do not edit
+```
+
+`scripts/update-rockusb.sh` makes the last two from one commit of
+[Maskrom Studio](https://github.com/gahingwoo/maskrom-studio), named in it.
+They are kept here, not fetched at deploy time, so that the hourly deploy needs
+neither the other repository nor npm; a workflow compares them with that commit.
+
+Chrome and Edge ask before a public page may connect to 127.0.0.1; the links to
+the rules are in `src/helper.js`.
+
+Tests: `tests/helper_check.py` runs the real helper on Windows without a board,
+`tests/rockusb_web.py` the page against a simulated helper and board. For a
+real board, a run on the branch `win-rockusb-web` packs
+`edk2-webflash-rockusb-test-windows-x64` with the steps in it.
+
 ## Working on the page
 
 Serve the repository root (`python3 -m http.server`) and open it at
@@ -204,6 +242,8 @@ GPL-2.0. See [LICENSE](LICENSE).
 | rkdeveloptool | GPL-2.0 |
 | libusb 1.0.29 | LGPL-2.1 |
 | coi-serviceworker | MIT |
+| [rkflash](https://github.com/BuildSoftwareBetter/rkflash) at eabd013, in the Rockusb code | GPL-2.0-or-later |
+| [Maskrom Studio](https://github.com/gahingwoo/maskrom-studio), the Rockusb code | GPL-2.0 |
 | [PatternFly](https://www.patternfly.org/) 6 CSS and Red Hat fonts | MIT, OFL-1.1 |
 | [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576) firmware | BSD-2-Clause-Patent |
 

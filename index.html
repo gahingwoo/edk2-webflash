@@ -7,10 +7,19 @@
   <meta name="description" content="Write EDK2 UEFI firmware or mainline U-Boot to a Rockchip board over USB, from the browser.">
   <link rel="icon" href="assets/mark.svg?v=WASM_HASH">
   <script>
+    // Opened by the Windows USB helper: take its port and token out of the
+    // address before anything else runs. src/app.js takes them from here.
+    if (location.hash.indexOf('#helper=') === 0) {
+      self.helperLink = location.hash.slice(8);
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  </script>
+  <script>
     // Cross-origin isolation through a service worker: GitHub Pages cannot
     // send COOP/COEP headers, and the USB code needs SharedArrayBuffer. The
-    // first visit registers the worker and reloads once.
-    if (!self.crossOriginIsolated && 'serviceWorker' in navigator) {
+    // first visit registers the worker and reloads once. With the USB helper
+    // nothing needs it, and a reload would lose the token.
+    if (!self.helperLink && !self.crossOriginIsolated && 'serviceWorker' in navigator) {
       navigator.serviceWorker.register('./coi-serviceworker.js', { scope: './' }).then(function () {
         var k = 'coi-reloaded';
         try { if (sessionStorage.getItem(k)) return; sessionStorage.setItem(k, '1'); } catch (e) { return; }

@@ -2,6 +2,7 @@
 import { createFlashWorker } from './proxy.js?v=WASM_HASH';
 import { BOARDS, boardById, customTarget, channelImage, withImage } from './boards.js?v=WASM_HASH';
 import { runFlash, isWindows, accessDenied } from './flash.js?v=WASM_HASH';
+import { flagOn, parseLink, localPermission, onArm, connectHelper, boardStatus, helperUsb } from './helper.js?v=WASM_HASH';
 import { t, tr, getLang, setLang, locale, applyStatic } from './i18n.js?v=WASM_HASH';
 
 const WORKER_URL = new URL('./worker.js?v=WASM_HASH', import.meta.url).href;
@@ -13,6 +14,10 @@ const STEP_KEYS = ['step.board', 'step.firmware', 'step.write'];
 const CHANNELS = ['stable', 'prerelease', 'ci'];
 const REPO_URL = 'https://github.com/gahingwoo/edk2-rk3576';
 const WINDOWS = isWindows();
+// Windows through the USB helper (helper.js), only with ?rockusb=1.
+const HELPER = WINDOWS && flagOn();
+const HELPER_LINK = HELPER ? parseLink(self.helperLink) : null;
+delete self.helperLink;
 
 const ICONS = {
   info: 'M16 1C7.729 1 1 7.729 1 16s6.729 15 15 15 15-6.729 15-15S24.271 1 16 1Zm1.5 22a1.5 1.5 0 1 1-3 0v-5.157l-.188.04a1.5 1.5 0 0 1-.625-2.934l1.956-.416c.112-.024.223-.032.333-.03l.024-.002a1.5 1.5 0 0 1 1.5 1.5v7Zm-.08-12.58c-.38.37-.89.58-1.42.58a1.998 1.998 0 0 1-1.851-2.76c.051-.13.11-.24.19-.35.07-.11.15-.21.25-.3.74-.75 2.08-.75 2.83 0 .09.09.17.19.24.3.08.11.14.22.189.35.05.12.09.24.11.37.03.13.04.26.04.39 0 .53-.21 1.04-.58 1.42Z',
@@ -48,6 +53,9 @@ const state = {
   toolError: null,
   running: false,
   finished: false,
+  // The USB helper: view is 'loading', 'arm', 'get', 'ask', 'connecting',
+  // 'refused', 'unanswered', 'unreachable', 'gone' or 'connected'.
+  helper: { view: 'loading', file: undefined, devices: null },
 };
 
 // A target as it is written: a UEFI target gets the file of the chosen
@@ -348,6 +356,103 @@ function winHint() {
   return alertHtml('warning', t('win.off'), `<p>${esc(t('win.driver'))}</p>`);
 }
 
+// ── The USB helper on Windows ──────────────────────────────────────────────
+const plainButton = (id, label, kind = 'primary') => `<button class="pf-v6-c-button pf-m-${kind}" type="button" id="${id}"><span class="pf-v6-c-button__text">${esc(t(label))}</span></button>`;
+const para = (key, vars) => `<p>${esc(t(key, vars))}</p>`;
+
+function helperBoard() {
+  const { view, devices } = state.helper;
+  return view === 'connected' && state.board && devices ? boardStatus(devices, state.board.usb.productId) : null;
+}
+const helperReady = () => helperBoard()?.status === 'ready';
+
+function helperDownload(title, lead) {
+  const f = state.helper.file;
+  if (f === null) return alertHtml('warning', title, lead + para('helper.get.missing'));
+  const steps = ['helper.get.step1', 'helper.get.step2', 'helper.get.step3'].map((k) => `<li>${esc(t(k))}</li>`).join('');
+  return alertHtml('info', title, `<div class="pf-v6-c-content">${lead}<ol class="pf-v6-c-list">${steps}</ol>${f
+    ? `<p>${esc(f.file)}, ${Math.round(f.size / 1024)} KiB. SHA-256: <span class="detail">${esc(f.sha256)}</span><br><a href="./helper/${esc(f.source)}" download>${esc(t('helper.get.source'))}</a></p>` : ''}</div>`,
+  f ? `<a class="pf-v6-c-button pf-m-primary" href="./helper/${esc(f.file)}?v=${esc(f.sha256.slice(0, 16))}" download="${esc(f.file)}" id="helper-download"><span class="pf-v6-c-button__text">${esc(t('helper.get.button'))}</span></a>` : '');
+}
+
+function helperNotice() {
+  switch (state.helper.view) {
+    case 'loading': return alertHtml('info', t('helper.loading'));
+    case 'arm': return alertHtml('warning', t('helper.arm'), para('helper.arm.body'));
+    case 'get': return helperDownload(t('helper.get'), para('helper.get.lead'));
+    case 'ask': return alertHtml('info', t('helper.ask'), para('helper.ask.body'), plainButton('helper-connect', 'helper.ask.button'));
+    case 'connecting': return alertHtml('info', t('helper.connecting'), para('helper.connecting.body'));
+    case 'refused': return alertHtml('warning', t('helper.refused'), para('helper.refused.body'), plainButton('helper-connect', 'helper.ask.button'));
+    case 'unanswered': return alertHtml('warning', t('helper.unreachable'), para('helper.unanswered.body'), plainButton('helper-connect', 'helper.ask.button'));
+    case 'unreachable': return helperDownload(t('helper.unreachable'), para('helper.unreachable.body'));
+    case 'gone': return helperDownload(t('helper.gone'), para('helper.unreachable.body'));
+  }
+  const s = helperBoard();
+  if (!s) return alertHtml('info', t('helper.connected'), para('helper.connected.body'));
+  const kind = s.status === 'ready' ? 'success' : s.status === 'none' ? 'info' : 'warning';
+  return alertHtml(kind, t(`helper.board.${s.status}`, s), para(s.status === 'otherDriver' ? 'helper.board.winusb.body' : `helper.board.${s.status}.body`));
+}
+
+// Draws the notice again only when it changed, so the focus stays on its button.
+let shownHelper = '';
+function renderHelper() {
+  if (!HELPER) return;
+  const html = helperNotice();
+  if (html === shownHelper) return;
+  shownHelper = html;
+  setNotice('usb', helperNotice);
+}
+function helperView(view) {
+  state.helper.view = view;
+  render();
+}
+
+async function helperConnect() {
+  if (['connecting', 'connected'].includes(state.helper.view)) return;
+  helperView('connecting');
+  try {
+    const rk = await connectHelper(HELPER_LINK, {
+      onLog: onStdout,
+      onGone: () => { state.rk = null; state.helper.devices = null; helperView('gone'); },
+    });
+    if (state.helper.view === 'gone') return;
+    state.rk = rk;
+    helperView('connected');
+    helperPoll();
+  } catch (e) {
+    if (state.helper.view === 'gone') return;
+    // The browser does not say why. 'denied' is an answer; at 'prompt' its
+    // question may have been closed, or the helper may not be there.
+    const p = await localPermission();
+    helperView(p === 'denied' ? 'refused' : p === 'prompt' ? 'unanswered' : 'unreachable');
+  }
+}
+
+// What is connected, asked every two seconds while nothing is written.
+async function helperPoll() {
+  while (state.rk) {
+    if (!state.running) {
+      try { state.helper.devices = (await state.rk.call('devices')).devices; } catch (e) { state.helper.devices = null; if (state.rk) onStdout(e.message); }
+      if (state.rk && !state.running) renderHelper(), renderFooter();
+    }
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
+}
+
+async function helperStart() {
+  if (await onArm()) { helperView('arm'); return; }
+  fetch('./helper/helper.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    .then((f) => { state.helper.file = f; render(); });
+  if (!HELPER_LINK) helperView('get');
+  else if (await localPermission() === 'granted') helperConnect();
+  else helperView('ask');
+}
+
+if (HELPER) {
+  $('notices-body').addEventListener('click', (e) => { if (e.target.closest('#helper-connect')) helperConnect(); });
+  window.addEventListener('beforeunload', (e) => { if (state.running) e.preventDefault(); });
+}
+
 // The second device prompt needs its own click: show a button and wait for it.
 function reconnect(request) {
   return new Promise((resolve) => {
@@ -373,7 +478,7 @@ function reconnect(request) {
 async function start() {
   const board = state.board;
   const target = currentTarget();
-  if (WINDOWS || !state.rk || state.running || !board || !target) return;
+  if ((HELPER ? !helperReady() : WINDOWS) || !state.rk || state.running || !board || !target) return;
   state.running = true;
   state.finished = false;
   $('run-block').hidden = false;
@@ -384,7 +489,7 @@ async function start() {
   try {
     await runFlash({
       rk: state.rk,
-      usb: navigator.usb,
+      usb: HELPER ? helperUsb(state.rk) : navigator.usb,
       fetchBlob: async (url) => {
         const name = url.replace('./', '');
         try {
@@ -474,7 +579,11 @@ function render() {
 
   if (state.step === 1) renderTargets();
   if (state.step === 2) renderReview();
+  renderHelper();
+  renderFooter();
+}
 
+function renderFooter() {
   const next = $('next');
   const label = next.querySelector('.pf-v6-c-button__text');
   let note = '';
@@ -485,8 +594,13 @@ function render() {
   } else {
     label.textContent = state.running ? t('run.writing') : state.finished ? t('run.again') : t('run.connect');
     const needAck = needsAck();
-    next.disabled = WINDOWS || state.running || !state.rk || !navigator.usb || needAck;
-    if (WINDOWS) note = t('win.off');
+    next.disabled = (HELPER ? !helperReady() : WINDOWS || !navigator.usb) || state.running || !state.rk || needAck;
+    if (HELPER && state.running) note = t('note.running');
+    else if (HELPER && state.helper.view === 'arm') note = t('helper.arm');
+    else if (HELPER && state.helper.view !== 'connected') note = t('helper.note.start');
+    else if (HELPER && !helperReady()) note = t(`helper.board.${helperBoard()?.status || 'none'}`, helperBoard());
+    else if (HELPER) note = needAck ? t('note.ack') : '';
+    else if (WINDOWS) note = t('win.off');
     else if (!navigator.usb) note = t('note.noUsb');
     else if (state.toolError) note = t('note.toolError');
     else if (!state.rk) note = t('note.loading');
@@ -512,7 +626,9 @@ fetch('./firmware.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : n
   render();
 });
 
-if (WINDOWS) {
+if (HELPER) {
+  helperStart();
+} else if (WINDOWS) {
   setNotice('usb', () => winHint());
 } else if (!navigator.usb) {
   setNotice('usb', () => alertHtml('warning', t('notice.noUsb.title'), `<p>${esc(t('notice.noUsb.body'))}</p>`));

@@ -8,6 +8,7 @@
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
 import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { parseLink, flagOn, boardStatus, helperUsb } from '../src/helper.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -181,6 +182,58 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   const g = fakes();
   await runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0], nav: linux });
   ok(g.calls.some((c) => c.startsWith('wl ')), 'the same write runs on Linux');
+}
+// Windows through the USB helper (helper.js). The whole way, with a WebSocket
+// and a simulated board, is tests/rockusb_web.py.
+{
+  const token = '0123456789abcdef'.repeat(4);
+  ok(parseLink(`50123,${token}`)?.port === 50123 && parseLink(`50123,${token}`).token === token, 'helper link: port and token');
+  ok([null, '', token, `80,${token}`, `65536,${token}`, `50123,${token}0`, `50123,${token.toUpperCase()}`, `50123,${token}@example.com`, `1.2.3.4:50123,${token}`].every((x) => parseLink(x) === null), 'helper link: anything else is refused');
+  ok(flagOn('?rockusb=1') && !flagOn('') && !flagOn('?rockusb=0') && !flagOn('?rockusb'), 'the flag is ?rockusb=1 only');
+  const dev = (service, pid = 0x350e, instance = 'USB\\VID_2207&PID_350E\\ROCKCHIP') => ({ service, pid, instance });
+  ok(boardStatus([dev('WinUSB', 0x350a), dev('Rockusb')], 0x350e).status === 'ready' && boardStatus([], 0x350e).status === 'none', 'board status: the one on Rockusb counts');
+
+  const win = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' };
+  // rfi answers from its `answers`th time on; the listing always has a serial number, as after `db`.
+  const helped = (answers, extra) => {
+    const f = fakes(extra);
+    let asked = 0;
+    const rk = { ...f.rk, toolName: 'Rockusb',
+      call: async (m) => (m === 'devices' ? { devices: [dev('Rockusb')] } : {}),
+      run: async (a) => { if (a[0] !== 'rfi') return f.rk.run(a); f.calls.push('rfi'); return { exitCode: ++asked >= answers ? 0 : 1 }; } };
+    return { ...f, rk, usb: helperUsb(rk, { sleep: async () => {} }), nav: win, fetchBlob, board: cm5, target: cm5.targets[0] };
+  };
+  const f = helped(3);
+  await runFlash(f);
+  ok(f.calls.map((c) => c.split(' ')[0]).join(' ') === 'rfi db rfi rfi wl rd umount umount', 'helper: a serial number is not taken for a loader; the write waits for rfi: ' + f.calls.join(' | '));
+  const g = helped(1);
+  await runFlash(g);
+  ok(!g.calls.some((c) => c.startsWith('db')) && g.calls.some((c) => c.startsWith('wl')), 'helper: rfi answers at once, no db');
+  const h = helped(1000);
+  await throws(() => runFlash(h), /did not come back.*Nothing was written/, 'helper: no answer to rfi after the loader');
+  ok(!h.calls.some((c) => c.startsWith('wl')), 'helper: without that answer nothing is written');
+  const w = helped(1, { wlExit: 1 });
+  await throws(() => runFlash(w), /Rockusb wl, exit 1/, 'helper: a failed write is reported');
+  ok(!w.calls.includes('rd'), 'helper: a failed write does not reset the board');
+}
+// The image is read in pieces, past 4 GiB too. In a worker, as on the page.
+{
+  const url = new URL('../src/rockusb-worker.js?v=WASM_HASH', import.meta.url).href;
+  const worker = new Worker(URL.createObjectURL(new Blob([`import { blobSource } from ${JSON.stringify(url)};
+    self.onmessage = ({ data: { blob, reads } }) => {
+      const s = blobSource(blob);
+      self.postMessage({ seen: reads.map(([p, n]) => { const b = s.read(p, n); return [b.length, new DataView(b.buffer, b.byteOffset).getUint32(0, true)]; }) });
+    };
+    self.postMessage('up');`], { type: 'text/javascript' })), { type: 'module' });
+  // The worker's own handler answers these messages too, with an error: skip that.
+  const answer = () => new Promise((r, no) => { worker.onmessage = (e) => { if (e.data === 'up' || e.data.seen) r(e.data); }; worker.onerror = (e) => no(new Error(e.message)); });
+  await answer();
+  const mib = await image(MIB).arrayBuffer().then((b) => new Blob([b])), tail = new Blob([new Uint32Array([0xfeedbeef]), new Uint8Array(96)]);
+  const blob = new Blob([...Array(5 * 1024).fill(mib), tail]);
+  const got = answer();
+  worker.postMessage({ blob, reads: [[0, 65536], [65536, 65536], [4 * MIB - 512, 65536], [4096 * MIB + 1024, 65536], [5120 * MIB, 100]] });
+  ok(JSON.stringify((await got).seen) === JSON.stringify([[65536, 0], [65536, 128], [65536, 2047], [65536, 2], [100, 0xfeedbeef]]), 'a 5 GiB image is read in pieces, each from its place');
+  worker.terminate();
 }
 {
   const f = fakes();

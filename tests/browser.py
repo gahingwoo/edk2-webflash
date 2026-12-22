@@ -85,12 +85,13 @@ def chrome():
     raise SystemExit('no Chrome found; set CHROME')
 
 
-def open_page(url):
+def open_page(url, args=(), setup=None):
+    """Chrome with one page at url. `args` are more switches; setup(ws) runs before the page loads."""
     port = 9300 + os.getpid() % 500
     prof = tempfile.mkdtemp(prefix='wf-chrome-', dir=os.environ.get('PROFILE_DIR'))
     w, h = os.environ.get('WIDTH', '1280'), os.environ.get('HEIGHT', '900')
     p = subprocess.Popen([chrome(), '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
-                          f'--remote-debugging-port={port}', f'--user-data-dir={prof}', f'--window-size={w},{h}', 'about:blank'],
+                          f'--remote-debugging-port={port}', f'--user-data-dir={prof}', f'--window-size={w},{h}', *args, 'about:blank'],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(100):
         try:
@@ -107,6 +108,8 @@ def open_page(url):
     ws = WS(pages[0]['webSocketDebuggerUrl'])
     ws.call('Page.enable')
     ws.call('Runtime.enable')
+    if setup:
+        setup(ws)
     ws.call('Page.navigate', url=url)
     return p, prof, ws
 

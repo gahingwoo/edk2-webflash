@@ -10,6 +10,9 @@
 //                 reconnect() => Promise that settles once the user has
 //                 picked the device again from a click }
 //
+// On Windows `rk` and `usb` come from helper.js: a runner over Rockchip's
+// Rockusb driver, and a `usb` that finds the board without a prompt.
+//
 // Resolves when the board has been told to reset; throws with a message for
 // the user otherwise. Nothing is written before the checks in prepare(),
 // checkDownload() and, for a write that keeps the settings, checkSettingsSlot().
@@ -25,8 +28,9 @@ export function usbFilter(board) {
   return [{ vendorId: board.usb.vendorId, productId: board.usb.productId }];
 }
 
-// Writing through MaskROM is off on Windows: there the board opens, but the
-// requests that follow fail. The cause is not known.
+// Writing with WebUSB is off on Windows: there the board opens, but the
+// requests that follow fail. The cause is not known. `usb.waitForLoader`
+// marks the way through the helper (helper.js).
 export function isWindows(nav = globalThis.navigator) {
   return nav?.userAgentData?.platform === 'Windows' || /Windows/.test(nav?.userAgent || '');
 }
@@ -194,7 +198,8 @@ export async function checkDownload(blob, target) {
 }
 
 export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
-  if (isWindows(nav)) throw new Error(t('win.off'));
+  if (isWindows(nav) && !usb.waitForLoader) throw new Error(t('win.off'));
+  const tool = rk.toolName || 'rkdeveloptool';
   let loaderMount = null;
   let fwMount = null;
   const tailMounts = [];
@@ -218,9 +223,9 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
 
     // requestDevice() has to run inside the click that started this, so
     // nothing is awaited before it.
-    ui.status(t('status.choose'));
+    ui.status(t(usb.waitForLoader ? 'status.helper' : 'status.choose'));
     const device = await usb.requestDevice({ filters: usbFilter(board) });
-    const maskrom = !device.serialNumber;
+    const maskrom = usb.waitForLoader ? !device.loaderRuns : !device.serialNumber;
     ui.log(`USB device: ${device.productName || 'Rockchip'} (PID 0x${device.productId.toString(16)}), ${maskrom ? 'MaskROM' : 'loader'} mode`);
 
     ui.status(t('status.downloads'));
@@ -245,16 +250,22 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
 
     if (maskrom) {
       ui.status(t('status.loader'));
-      ui.log('\n$ rkdeveloptool db loader.bin');
+      ui.log(`\n$ ${tool} db loader.bin`);
       const db = await rk.run(['db', loaderMount.path]);
-      if (db.exitCode !== 0) throw new Error(t('flash.db', { code: db.exitCode }));
+      if (db.exitCode !== 0) throw new Error(t('flash.db', { tool, code: db.exitCode }));
 
       // The board re-enumerates under the loader. WebUSB drops the old handle,
       // and a new requestDevice() needs a new click.
       ui.log('Loader sent. The board comes back as a new USB device.', 'dim');
-      ui.status(t('status.again'));
-      await ui.reconnect(() => usb.requestDevice({ filters: usbFilter(board) }));
-      ui.log('Device chosen.', 'dim');
+      if (usb.waitForLoader) {
+        ui.status(t('status.back'));
+        await usb.waitForLoader();
+        ui.log('The loader answers.', 'dim');
+      } else {
+        ui.status(t('status.again'));
+        await ui.reconnect(() => usb.requestDevice({ filters: usbFilter(board) }));
+        ui.log('Device chosen.', 'dim');
+      }
     } else {
       ui.log('The device is already in loader mode.', 'dim');
     }
@@ -264,12 +275,12 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
     for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
-      ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
+      ui.log(`\n$ ${tool} wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
-      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) }));
     }
 
-    ui.log('\n$ rkdeveloptool rd');
+    ui.log(`\n$ ${tool} rd`);
     await rk.run(['rd']);
     ui.progress(100);
   } finally {

@@ -29,6 +29,10 @@ jobs:
           python3 -m http.server 8000 >/dev/null 2>&1 &
           sleep 1
           CHROME=google-chrome python3 tests/browser.py test http://localhost:8000/tests/flash.test.html
+      - name: The Windows way in Chrome, against a simulated helper and board
+        run: |
+          google-chrome --version
+          CHROME=google-chrome python3 tests/rockusb_web.py
 
   # On the hourly schedule: is there anything new to bundle?  While
   # edk2-rk3576's build replaces the ci release there is briefly none; that
@@ -52,8 +56,46 @@ jobs:
           if [ "$now" = "$live" ] || [ "${now##*;ci=}" = "" ]; then changed=false; else changed=true; fi
           echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
+  # The USB helper for Windows (helper/), and a test build for a page on
+  # localhost. The site is deployed without it when this job fails: the page
+  # offers it only behind ?rockusb=1.
+  helper:
+    needs: [check]
+    if: always() && (github.event_name != 'schedule' || needs.check.outputs.changed == 'true')
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          g++ --version | head -1
+          helper/build.sh "$PWD/out"
+          helper/build.sh "$PWD/out" http://localhost:8000
+          helper/build.sh "$PWD/again"
+          cmp out/flash-helper.exe again/flash-helper.exe
+          sha256sum out/*.exe
+          objdump -p out/flash-helper.exe | grep 'DLL Name'
+          ! objdump -p out/flash-helper.exe | grep -iE 'DLL Name: (libstdc|libgcc|libwinpthread|bcrypt)'
+      - name: Run it without a board
+        run: python -X utf8 tests/helper_check.py out/flash-helper.exe out/flash-helper-test.exe
+      - name: The board test's web server
+        run: |
+          mkdir -p t/site/src && cp helper/board-test/serve.ps1 t/ && cp index.html t/site/ && cp src/app.js t/site/src/
+          powershell -NoProfile -ExecutionPolicy Bypass -File t/serve.ps1 &
+          for i in $(seq 20); do curl -sf http://localhost:8000/ -o got.html && break; sleep 1; done
+          cmp got.html index.html
+          curl -sfi 'http://localhost:8000/src/app.js?v=1' | grep -i 'content-type: text/javascript'
+          [ "$(curl -s --path-as-is -o /dev/null -w '%{http_code}' 'http://localhost:8000/..%5cserve.ps1')" != 200 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-helper
+          path: out/*.exe
+          if-no-files-found: error
+
   build:
-    needs: [test, check]
+    needs: [test, check, helper]
     if: >-
       always() && needs.test.result == 'success'
       && (github.event_name != 'schedule' || needs.check.outputs.changed == 'true')
@@ -189,6 +231,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/bundle-firmware.py _site
+
+      - uses: actions/download-artifact@v4
+        if: needs.helper.result == 'success'
+        with:
+          name: flash-helper
+          path: _helper
+      - name: Add the Windows helper, its source and its SHA-256
+        if: needs.helper.result == 'success'
+        run: python3 scripts/pack-helper.py _helper/flash-helper.exe _site/helper
+
+      # The same page with the test build of the helper, for a test with a
+      # real board on a Windows PC. Not deployed.
+      - name: Pack the board test
+        if: needs.helper.result == 'success' && github.ref == 'refs/heads/win-rockusb-web'
+        run: |
+          mkdir _test
+          cp helper/board-test/* _test/
+          cp -r _site _test/site
+          rm -rf _test/site/helper
+          python3 scripts/pack-helper.py _helper/flash-helper-test.exe _test/site/helper
+          echo "https://github.com/gahingwoo/edk2-webflash commit $GITHUB_SHA" > _test/BUILD.txt
+      - uses: actions/upload-artifact@v4
+        if: needs.helper.result == 'success' && github.ref == 'refs/heads/win-rockusb-web'
+        with:
+          name: edk2-webflash-rockusb-test-windows-x64
+          path: _test
+          retention-days: 30
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -6,7 +6,7 @@
  * coi-serviceworker.js) so that SharedArrayBuffer is available for
  * proper ASYNCIFY + libusb WebUSB operation.
  */
-export async function createFlashWorker({ workerUrl, moduleUrl, wasmUrl, onStdout, onStderr }) {
+export async function createFlashWorker({ workerUrl, moduleUrl, wasmUrl, init, transfer = [], onStdout, onStderr }) {
   const worker = new Worker(workerUrl, { type: 'module' });
   let seq = 0;
   const pending = new Map();
@@ -33,18 +33,19 @@ export async function createFlashWorker({ workerUrl, moduleUrl, wasmUrl, onStdou
     pending.clear();
   });
 
-  function send(method, params) {
+  function send(method, params, transfer = []) {
     const id = ++seq;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       // Blobs are structured-cloneable and can be sent via postMessage without
       // being transferred (they remain accessible in the main thread too).
-      worker.postMessage({ id, method, params });
+      worker.postMessage({ id, method, params }, transfer);
     });
   }
 
-  // Initialize the WASM module inside the Worker before returning.
-  await send('init', { moduleUrl, wasmUrl });
+  // Initialize the WASM module inside the Worker before returning. The
+  // Rockusb worker (rockusb-worker.js) gets its port instead.
+  await send('init', init ?? { moduleUrl, wasmUrl }, transfer);
 
   return {
     /** Mount a Blob into WASM WORKERFS. Returns { dir, path }. */
@@ -55,6 +56,8 @@ export async function createFlashWorker({ workerUrl, moduleUrl, wasmUrl, onStdou
     run:       (args)          => send('run', { args }),
     /** Sleep for ms milliseconds inside the Worker. */
     sleep:     (ms)            => send('sleep', { ms }),
+    /** A call only one of the workers has. */
+    call:      (method, params) => send(method, params),
     /** Terminate the Worker (cleanup). */
     terminate: ()              => worker.terminate(),
   };
