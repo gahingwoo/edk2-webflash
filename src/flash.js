@@ -212,13 +212,26 @@ export async function writtenSize(blob) {
   return { bytes: v.getUint32(12, true) * v.getUint32(16, true), sparse: true };
 }
 
+// The storage size in sectors as the board's loader reports it, or 0. Asked
+// up to three times: it is the first command after the loader came up.
+async function flashSectors(rk, tool, ui) {
+  for (let i = 0; i < 3; i++) {
+    if (i) await rk.sleep?.(1000);
+    ui.log(`\n$ ${tool} rfi`);
+    const r = await rk.run(['rfi']);
+    const n = r.exitCode === 0 ? Number(/Flash Size:\s*(\d+)\s*Sectors/.exec((r.lines || []).join('\n'))?.[1] || 0) : 0;
+    if (n) return n;
+  }
+  return 0;
+}
+
 export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
   if (isWindows(nav) && !usb.waitForLoader) throw new Error(t('win.off'));
   const tool = rk.toolName || 'rkdeveloptool';
   let loaderMount = null;
   let fwMount = null;
   const tailMounts = [];
-  let began = false; // the first write was started
+  let began = false; // a write was started, and not all is done and checked
   let result;
   try {
     // Downloads start now and run while the user picks the device. A custom
@@ -287,19 +300,20 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       ui.log('The device is already in loader mode.', 'dim');
     }
 
+    // Nothing is written that does not fit what the board says it has.
+    const writes = [...tailMounts, { lba: target.lba, mount: fwMount }];
+    const blobs = [...tail.map((r) => fwBlob.slice(r.start, r.end)), part];
+    for (const [i, w] of writes.entries()) Object.assign(w, await writtenSize(blobs[i]));
+    const flash = (usb.flashSectors ? usb.flashSectors() : await flashSectors(rk, tool, ui)) * SECTOR;
+    if (!flash) throw new Error(t('flash.noSize'));
+    const end = Math.max(...writes.map((w) => w.lba * SECTOR + w.bytes));
+    ui.log(`Flash: ${flash} bytes. The write ends at byte ${end}.`, 'dim');
+    if (end > flash) throw new Error(t('flash.tooLarge', { storage: tr(board.storage), end, flash }));
+
     ui.status(t('status.writing', { storage: tr(board.storage) }));
     // The parts after the settings first: the FIT header that points at
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
-    const writes = [...tailMounts, { lba: target.lba, mount: fwMount }];
-    if (usb.checkBoard) {
-      const blobs = [...tail.map((r) => fwBlob.slice(r.start, r.end)), part];
-      for (const [i, w] of writes.entries()) Object.assign(w, await writtenSize(blobs[i]));
-      const flash = usb.flashSectors() * SECTOR;
-      const end = Math.max(...writes.map((w) => w.lba * SECTOR + w.bytes));
-      ui.log(`Flash: ${flash} bytes. The write ends at byte ${end}.`);
-      if (end > flash) throw new Error(t('flash.tooLarge', { storage: tr(board.storage), end, flash }));
-    }
     for (const { lba, mount } of writes) {
       if (usb.checkBoard) await usb.checkBoard();
       began = true;
@@ -307,7 +321,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       const wl = await rk.run(['wl', String(lba), mount.path]);
       if (wl.wrote === false) began = false; // refused before its first sector
       if (wl.exitCode !== 0) {
-        const text = t(usb.checkBoard ? 'flash.wlHelper' : 'flash.wl', { tool, code: wl.exitCode, storage: tr(board.storage) });
+        const text = t('flash.wl', { tool, code: wl.exitCode });
         throw Object.assign(new Error(text), { beforeWrite: !began });
       }
     }
@@ -330,11 +344,13 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
         + (result.checked < result.total ? ' The rest could not be checked.' : ''));
     }
 
+    began = false;
+
     ui.log(`\n$ ${tool} rd`);
     await rk.run(['rd']);
     ui.progress(100);
   } catch (err) {
-    if (usb.checkBoard && began && !err.beforeWrite) throw new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`);
+    if (began && !err.beforeWrite) throw Object.assign(new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`), { partly: true });
     if (usb.checkBoard && (err.beforeWrite || err.changed)) throw new Error(t('flash.nothing', { why: err.message }));
     throw err;
   } finally {

@@ -115,6 +115,7 @@ jobs:
       # Download libusb 1.0.29 (LGPL 2.1) and apply the Emscripten-specific patches.
       # patches/libusb: libusb e29f590 (in 1.0.30). 1.0.29 asks for 4096 bytes of
       # configuration descriptor, which some devices refuse (libusb #1493).
+      # patches/rkdeveloptool: only status 0 of a command is success.
       - name: Download & patch libusb 1.0.29
         run: |
           mkdir -p _rktool/ref
@@ -123,7 +124,7 @@ jobs:
           cd _rktool/ref/libusb-1.0.29
           for p in ../../patches/libusb/*.patch "$GITHUB_WORKSPACE"/patches/libusb/*.patch; do patch -p1 < "$p"; done
           cd ../../rkdeveloptool
-          for p in ../patches/rkdeveloptool/*.patch; do patch -p1 < "$p"; done
+          for p in ../patches/rkdeveloptool/*.patch "$GITHUB_WORKSPACE"/patches/rkdeveloptool/*.patch; do patch -p1 < "$p"; done
 
       - name: Setup Emscripten 3.1.48
         uses: mymindstorm/setup-emsdk@v14
@@ -181,6 +182,9 @@ jobs:
             -DDIST_DIR=$PWD/dist \
             -DCMAKE_BUILD_TYPE=Release
           cmake --build wasm-build/build --parallel $(nproc)
+
+      - name: Write a simulated board with this build, in Chrome
+        run: CHROME=google-chrome python3 tests/wasm_test.py
 
       - name: Assemble site
         run: |

@@ -52,7 +52,7 @@ export async function createFlashWorker({ workerUrl, moduleUrl, wasmUrl, init, t
     mountBlob: (name, blob)    => send('mountBlob', { name, blob }),
     /** Unmount a previously mounted directory. */
     umount:    ({ dir })       => send('umount', { dir }),
-    /** Run rkdeveloptool with the given CLI args. Returns { exitCode }. */
+    /** Run rkdeveloptool with the given CLI args. Returns { exitCode, lines }. */
     run:       (args)          => send('run', { args }),
     /** Sleep for ms milliseconds inside the Worker. */
     sleep:     (ms)            => send('sleep', { ms }),

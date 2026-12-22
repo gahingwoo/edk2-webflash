@@ -514,7 +514,7 @@ async function start() {
     state.finished = true;
   } catch (err) {
     const cancelled = err && err.name === 'NotFoundError';
-    const denied = accessDenied(err);
+    const denied = !err?.partly && accessDenied(err);
     const message = cancelled ? t('run.noDevice.body') : denied ? t('run.denied') : (err.message || String(err));
     setProgress(null, t('run.stopped'));
     $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'), `<p>${esc(message)}</p>`);
