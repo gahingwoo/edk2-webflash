@@ -52,7 +52,7 @@ try {
   if (good.error) out.textContent += good.lines.join('\n') + '\n';
   for (const writeStatus of [1, 2, 3]) {
     const r = await write({ writeStatus });
-    ok(/The write failed.*as partly written/.test(r.error) && r.writes === 1 && r.resets === 0, `status ${writeStatus}: a failure at the first block, no reset (${r.error}; ${r.writes} writes)`);
+    ok(/The write failed.*only partly written/.test(r.error) && r.writes === 1 && r.resets === 0, `status ${writeStatus}: a failure at the first block, no reset (${r.error}; ${r.writes} writes)`);
   }
   const small = await write({ storages: { 1: MIB } });
   ok(/does not fit.*Nothing was written/.test(small.error) && small.writes === 0, `an image one sector larger than the storage: ${small.error}`);
