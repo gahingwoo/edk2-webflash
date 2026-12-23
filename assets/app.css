@@ -41,6 +41,30 @@ html, body { height: 100%; }
 .file-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pf-t--global--spacer--md); padding-inline-start: 1.375rem; }
 .file-row[hidden] { display: none; }
 
+/* A question mark beside a word (help() in app.js). */
+.help { vertical-align: baseline; }
+.pf-v6-c-form__group-label-help { margin-inline-start: var(--pf-t--global--spacer--xs); }
+.radio-line { justify-self: start; }
+.pf-v6-c-popover { position: fixed; z-index: var(--pf-t--global--z-index--2xl); max-width: min(24rem, calc(100vw - 2rem)); }
+
+/* What the chosen computer needs, under its toggle. */
+.system-text { margin-block-start: var(--pf-t--global--spacer--sm); }
+.system-text > * + * { margin-block-start: var(--pf-t--global--spacer--sm); }
+.system-text .pf-v6-c-code-block__code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.maskrom-picture { display: block; margin-block-end: var(--pf-t--global--spacer--md); width: 100%; max-width: 30rem; height: auto; border-radius: var(--pf-t--global--border--radius--small); }
+
+/* The question before a write: the facts scroll, the box to tick and the
+   buttons stay in sight (Maskrom Studio's confirm window). The dialog element
+   is PatternFly's backdrop, so the browser's own dialog look goes. */
+dialog.pf-v6-c-backdrop { max-width: none; max-height: none; padding: 0; border: 0; color: inherit; }
+dialog.pf-v6-c-backdrop::backdrop { background: none; }
+#confirm-title:focus { outline: none; }
+#confirm-body { --pf-v6-l-stack--m-gutter--Gap: var(--pf-t--global--spacer--md); }
+#confirm-body .pf-v6-c-description-list { --pf-v6-c-description-list--m-horizontal__term--width: 7rem; }
+#confirm-body .pf-v6-c-description-list__description, #confirm-body .pf-v6-c-alert__description { overflow-wrap: anywhere; }
+.confirm-footer { flex-wrap: wrap; row-gap: var(--pf-t--global--spacer--md); }
+.confirm-footer > .pf-v6-c-check { flex: 0 0 100%; }
+
 /* The log scrolls inside its block instead of growing the page. */
 .log .pf-v6-c-code-block__code { display: block; max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .log-dim { color: var(--pf-t--global--text--color--subtle); }

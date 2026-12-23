@@ -7,8 +7,9 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, writtenSize, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
-import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
+import { prepare, runFlash, nextStep, writtenSize, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { setLang, t, tr, boardName } from '../src/i18n.js?v=WASM_HASH';
+import { detectSystem, browserName, wrongFile } from '../src/system.js?v=WASM_HASH';
 setLang('en', false);
 
 const MIB = 1048576;
@@ -178,7 +179,7 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   const win = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, linux = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' };
   const f = fakes();
   let fetched = 0;
-  await throws(() => runFlash({ ...f, fetchBlob: async (u) => { fetched++; return fetchBlob(u); }, board: cm5, target: cm5.targets[0], nav: win }), /not supported on Windows/, 'a write on Windows is refused');
+  await throws(() => runFlash({ ...f, fetchBlob: async (u) => { fetched++; return fetchBlob(u); }, board: cm5, target: cm5.targets[0], nav: win }), /cannot write from Windows/, 'a write on Windows is refused');
   ok(f.calls.length === 0 && fetched === 0, 'a refused write touches neither the board nor the network');
   const g = fakes();
   await runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0], nav: linux });
@@ -192,10 +193,10 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
 }
 {
   const f = fakes({ wlExit: 2 });
-  await throws(() => runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }), /as partly written/, 'wl failure is reported');
+  await throws(() => runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }), /only partly written/, 'wl failure is reported');
   ok(!f.calls.includes('rd'), 'wl failure: the board is not reset');
   const g = fakes({ wlThrows: 'Worker crashed: Unable to claim interface' });
-  await throws(() => runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0] }), /crashed.*as partly written/, 'a tool that breaks off during the write is reported the same way');
+  await throws(() => runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0] }), /crashed.*only partly written/, 'a tool that breaks off during the write is reported the same way');
 }
 // The size, before the first write.
 {
@@ -353,6 +354,44 @@ const versions = { channels: {
     /optee 与 UEFI 设置（扇区 26368 到 26623）重叠/, 'Chinese: a FIT on the settings');
   setLang('en', false);
   ok(tr(tspi.targets[1].label) === 'UEFI firmware, keep the partitions', 'back to English');
+}
+// system.js: whose hints are shown, and files this page cannot write
+{
+  const ua = (userAgent, more = {}) => ({ userAgent, ...more });
+  const linux = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15';
+  const firefox = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
+  const android = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36';
+  ok(detectSystem(ua(linux)) === 'linux' && detectSystem(ua(mac)) === 'macos' && detectSystem(ua(firefox)) === 'windows', 'Linux, macOS and Windows are recognised');
+  ok(detectSystem(ua(android)) === 'other' && detectSystem(ua(mac, { maxTouchPoints: 5 })) === 'other' && detectSystem(ua('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)')) === 'other', 'a phone, an iPad and a Chromebook are none of them');
+  ok(browserName(ua(firefox)) === 'Firefox' && browserName(ua(mac)) === 'Safari' && browserName(ua(linux)) === '', 'Firefox and Safari are named');
+
+  const iso = new Uint8Array(40000); iso.set(new TextEncoder().encode('CD001'), 32769);
+  const kinds = [[[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0], 'packed'], [[0x1f, 0x8b, 8, 0], 'packed'], [[0x50, 0x4b, 3, 4], 'packed'], [iso, 'windows'],
+    [new TextEncoder().encode('MSWIM\0\0\0'), 'windows'], [new TextEncoder().encode('RKFW'), 'factory'], [new Uint8Array(40000), null], [[], null]];
+  for (const [bytes, want] of kinds) ok(await wrongFile(new Blob([new Uint8Array(bytes)])) === want, `a file that is ${want || 'a raw image'}`);
+  ok(await wrongFile(img32) === null && await wrongFile(img16) === null, 'the firmware images are raw images');
+}
+// One next step after every error
+{
+  const next = async (options, more = {}) => {
+    const f = fakes(options);
+    try { await runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0], ...more }); } catch (e) { return nextStep(e); }
+    return 'no error';
+  };
+  ok(await next({ dbExit: 1 }) === 'maskrom', 'the loader fails: flashing mode again');
+  ok(await next({ sectors: 0 }) === 'maskrom', 'no storage size: flashing mode again');
+  ok(await next({ sectors: 2048 }) === 'source', 'too large: another image');
+  ok(await next({ wlExit: 1 }) === null, 'a failed write says itself what to do');
+  ok(await next({}, { fetchBlob: async () => new Blob([]) }) === 'source', 'an empty image: another image');
+  ok(await next({}, { target: { ...cm5.targets[0], sha256: '0' } }) === 'reload', 'a damaged download: reload');
+  ok(nextStep(Object.assign(new Error('x'), { name: 'SecurityError' })) === 'access' && nextStep(new Error('x')) === 'maskrom', 'no right to open the board, and anything else');
+}
+{
+  ok(boardName(tspi) === 'JLCLab (LCKFB) TaishanPi 3M', 'English board name');
+  setLang('zh', false);
+  ok(boardName(tspi) === 'JLCLab (LCKFB) 泰山派 3M (TaishanPi 3M)' && boardName(cm5) === cm5.name, 'Chinese board name');
+  setLang('en', false);
 }
 
 out.textContent += `\n${passed} passed, ${failed} failed\n`;

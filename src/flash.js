@@ -19,6 +19,18 @@ import { t, tr } from './i18n.js?v=WASM_HASH';
 
 const SECTOR = 512;
 
+// An error with the one thing to do next, which the page puts below it:
+//   'source'   choose another image     'reload'  load the page again
+//   'maskrom'  flashing mode again      'access'  the system keeps the board
+function stop(next, key, vars) {
+  return Object.assign(new Error(t(key, vars)), { next });
+}
+export function nextStep(err) {
+  if (err?.partly) return null; // its message says it
+  if (err?.next) return err.next;
+  return accessDenied(err) ? 'access' : 'maskrom';
+}
+
 // The loader `rkdeveloptool db` sends in MaskROM mode, and the USB ID the
 // board shows in MaskROM and loader mode, are the board's (boards.js).
 export function usbFilter(board) {
@@ -42,15 +54,15 @@ export function prepare(board, target, blob) {
   let part = blob;
   if (target.slice) {
     const [start, end] = target.slice;
-    if (start % SECTOR || end % SECTOR) throw new Error(t('flash.sector'));
+    if (start % SECTOR || end % SECTOR) throw stop('source', 'flash.sector');
     if (blob.size < end) {
-      throw new Error(t('flash.short', { size: blob.size, end }));
+      throw stop('source', 'flash.short', { size: blob.size, end });
     }
     part = blob.slice(start, end);
   }
-  if (part.size === 0) throw new Error(t('flash.empty'));
+  if (part.size === 0) throw stop('source', 'flash.empty');
   if (board.storageBytes && target.lba * SECTOR + part.size > board.storageBytes) {
-    throw new Error(t('flash.fit', { storage: tr(board.storage), mib: board.storageBytes / 1048576 }));
+    throw stop('source', 'flash.fit', { storage: tr(board.storage), mib: board.storageBytes / 1048576 });
   }
   return part;
 }
@@ -68,7 +80,7 @@ export function prepare(board, target, blob) {
 async function fitImages(blob, fitLba) {
   const fit = fitLba * SECTOR;
   const head = new DataView(await blob.slice(fit, fit + 64 * 1024).arrayBuffer());
-  const refuse = (why) => new Error(t('flash.nothing', { why }));
+  const refuse = (why) => stop('source', 'flash.nothing', { why });
   const bad = () => refuse(t('flash.fitBad', { lba: fitLba }));
   if (head.byteLength < 40 || head.getUint32(0) !== 0xd00dfeed) throw refuse(t('flash.noFit', { lba: fitLba }));
   const total = head.getUint32(4), offStruct = head.getUint32(8), offStrings = head.getUint32(12);
@@ -146,7 +158,7 @@ async function fitImages(blob, fitLba) {
 // [{ start, end, lba }] (bytes of the file, sector on the storage): none when
 // everything comes before them, as in the release images.
 export async function checkSettingsSlot(blob, target, layout) {
-  const refuse = (why) => new Error(t('flash.nothing', { why }));
+  const refuse = (why) => stop('source', 'flash.nothing', { why });
   const { headerEnd, images, embedded, noData } = await fitImages(blob, layout.fitLba);
   if (!layout.fd) {
     const nv = images.nvdata;
@@ -185,11 +197,11 @@ export async function checkDownload(blob, target) {
   const name = target.file.split('/').pop();
   const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
   if (target.size != null && blob.size !== target.size) {
-    throw new Error(t('flash.size', { name, size: blob.size, want: target.size }));
+    throw stop('reload', 'flash.size', { name, size: blob.size, want: target.size });
   }
   const got = hex(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
   if (got !== target.sha256) {
-    throw new Error(t('flash.checksum', { name, got: got.slice(0, 16), want: target.sha256.slice(0, 16) }));
+    throw stop('reload', 'flash.checksum', { name, got: got.slice(0, 16), want: target.sha256.slice(0, 16) });
   }
 }
 
@@ -270,7 +282,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       ui.status(t('status.loader'));
       ui.log('\n$ rkdeveloptool db loader.bin');
       const db = await rk.run(['db', loaderMount.path]);
-      if (db.exitCode !== 0) throw new Error(t('flash.db', { code: db.exitCode }));
+      if (db.exitCode !== 0) throw stop('maskrom', 'flash.db', { code: db.exitCode });
 
       // The board re-enumerates under the loader. WebUSB drops the old handle,
       // and a new requestDevice() needs a new click.
@@ -287,10 +299,10 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     const blobs = [...tail.map((r) => fwBlob.slice(r.start, r.end)), part];
     for (const [i, w] of writes.entries()) Object.assign(w, await writtenSize(blobs[i]));
     const flash = await flashSectors(rk, tool, ui) * SECTOR;
-    if (!flash) throw new Error(t('flash.noSize'));
+    if (!flash) throw stop('maskrom', 'flash.noSize');
     const end = Math.max(...writes.map((w) => w.lba * SECTOR + w.bytes));
     ui.log(`Flash: ${flash} bytes. The write ends at byte ${end}.`, 'dim');
-    if (end > flash) throw new Error(t('flash.tooLarge', { storage: tr(board.storage), end, flash }));
+    if (end > flash) throw stop('source', 'flash.tooLarge', { storage: tr(board.storage), end, flash });
 
     ui.status(t('status.writing', { storage: tr(board.storage) }));
     // The parts after the settings first: the FIT header that points at
@@ -300,7 +312,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       began = true;
       ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
-      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode }));
+      if (wl.exitCode !== 0) throw stop('maskrom', 'flash.wl', { code: wl.exitCode });
     }
 
     began = false;
@@ -310,7 +322,7 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     ui.progress(100);
   } catch (err) {
     if (!began) throw err;
-    throw Object.assign(new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`), { partly: true });
+    throw Object.assign(new Error(`${err.message} ${t('result.partly', { storage: tr(board.storage) })}`), { partly: true });
   } finally {
     if (loaderMount) await rk.umount(loaderMount).catch(() => {});
     if (fwMount) await rk.umount(fwMount).catch(() => {});

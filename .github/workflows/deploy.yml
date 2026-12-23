@@ -29,6 +29,8 @@ jobs:
           python3 -m http.server 8000 >/dev/null 2>&1 &
           sleep 1
           CHROME=google-chrome python3 tests/browser.py test http://localhost:8000/tests/flash.test.html
+      - name: The page in Chrome
+        run: CHROME=google-chrome python3 tests/page_test.py
 
   # On the hourly schedule: is there anything new to bundle?  While
   # edk2-rk3576's build replaces the ci release there is briefly none; that

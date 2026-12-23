@@ -61,7 +61,7 @@
                   <ol class="pf-v6-c-wizard__nav-list" role="list">
                     <li class="pf-v6-c-wizard__nav-item"><button class="pf-v6-c-wizard__nav-link" type="button" data-step="0"><span class="pf-v6-c-wizard__nav-link-main" data-i18n="step.board">Board</span></button></li>
                     <li class="pf-v6-c-wizard__nav-item"><button class="pf-v6-c-wizard__nav-link" type="button" data-step="1"><span class="pf-v6-c-wizard__nav-link-main" data-i18n="step.firmware">What to write</span></button></li>
-                    <li class="pf-v6-c-wizard__nav-item"><button class="pf-v6-c-wizard__nav-link" type="button" data-step="2"><span class="pf-v6-c-wizard__nav-link-main" data-i18n="step.write">Review</span></button></li>
+                    <li class="pf-v6-c-wizard__nav-item"><button class="pf-v6-c-wizard__nav-link" type="button" data-step="2"><span class="pf-v6-c-wizard__nav-link-main" data-i18n="step.write">Connect and write</span></button></li>
                   </ol>
                 </nav>
                 <div class="pf-v6-c-wizard__main" tabindex="-1" id="wizard-main">
@@ -93,7 +93,7 @@
                       <div class="pf-v6-l-stack__item">
                         <form class="pf-v6-c-form" novalidate onsubmit="return false">
                           <div class="pf-v6-c-form__group">
-                            <div class="pf-v6-c-form__group-label"><span class="pf-v6-c-form__label" id="channel-label"><span class="pf-v6-c-form__label-text" data-i18n="channel.label">UEFI firmware from</span></span></div>
+                            <div class="pf-v6-c-form__group-label"><span class="pf-v6-c-form__label" id="channel-label"><span class="pf-v6-c-form__label-text" data-i18n="channel.label">UEFI firmware from</span></span><span class="pf-v6-c-form__group-label-help" data-help-slot="channel"></span></div>
                             <div class="pf-v6-c-form__group-control">
                               <div class="pf-v6-c-toggle-group" role="group" aria-labelledby="channel-label" id="channel-group"></div>
                               <div class="pf-v6-c-form__helper-text" aria-live="polite"><div class="pf-v6-c-helper-text"><div class="pf-v6-c-helper-text__item" id="channel-help-item"><span class="pf-v6-c-helper-text__item-text" id="channel-help"></span></div></div></div>
@@ -109,46 +109,41 @@
                           </div>
                         </form>
                       </div>
-                      <div class="pf-v6-l-stack__item">
-                        <p class="muted" id="windows-note"></p>
-                      </div>
                       <div class="pf-v6-l-stack__item file-row" id="file-row" hidden>
                         <button class="pf-v6-c-button pf-m-secondary" type="button" id="file-button"><span class="pf-v6-c-button__text" data-i18n="fw.chooseFile">Choose a file</span></button>
                         <span class="detail" id="file-name">No file chosen</span>
                         <input type="file" id="file-input" accept=".img,.bin,application/octet-stream" hidden>
                       </div>
+                      <div class="pf-v6-l-stack__item" id="file-alert" hidden></div>
+                      <div class="pf-v6-l-stack__item">
+                        <p class="muted" id="studio-note"></p>
+                      </div>
                     </div>
 
                     <div class="step pf-v6-l-stack pf-m-gutter" data-step="2" hidden>
                       <div class="pf-v6-l-stack__item">
-                        <h1 class="pf-v6-c-title pf-m-h2" data-i18n="step.write">Review</h1>
-                        <p class="step-lead" id="write-lead" data-i18n="write.lead">Nothing has been written yet. Check this before you go on.</p>
+                        <h1 class="pf-v6-c-title pf-m-h2" data-i18n="step.write">Connect and write</h1>
+                        <p class="step-lead" id="write-lead" data-i18n="write.lead">Nothing is written yet. Put the board in flashing mode, then go on.</p>
                       </div>
                       <div class="pf-v6-l-stack__item">
                         <dl class="pf-v6-c-description-list pf-m-horizontal pf-m-compact" id="review"></dl>
                       </div>
-                      <div class="pf-v6-l-stack__item" id="review-alert" hidden></div>
+                      <div class="pf-v6-l-stack__item">
+                        <form class="pf-v6-c-form" novalidate onsubmit="return false">
+                          <div class="pf-v6-c-form__group">
+                            <div class="pf-v6-c-form__group-label"><span class="pf-v6-c-form__label" id="system-label"><span class="pf-v6-c-form__label-text" data-i18n="sys.label">This computer</span></span></div>
+                            <div class="pf-v6-c-form__group-control">
+                              <div class="pf-v6-c-toggle-group" role="group" aria-labelledby="system-label" id="system-group"></div>
+                              <div class="system-text" id="system-text" aria-live="polite"></div>
+                            </div>
+                          </div>
+                        </form>
+                      </div>
                       <div class="pf-v6-l-stack__item" id="maskrom-block">
                         <div class="pf-v6-c-card">
-                          <div class="pf-v6-c-card__title"><h2 class="pf-v6-c-card__title-text" data-i18n="maskrom.title">Put the board in MaskROM mode</h2></div>
-                          <div class="pf-v6-c-card__body pf-v6-c-content">
-                            <ol class="pf-v6-c-list" id="maskrom-steps"></ol>
-                            <p id="maskrom-more"></p>
-                          </div>
+                          <div class="pf-v6-c-card__title"><h2 class="pf-v6-c-card__title-text"><span data-i18n="maskrom.title">Put the board in flashing mode (MaskROM)</span> <span data-help-slot="maskrom"></span></h2></div>
+                          <div class="pf-v6-c-card__body pf-v6-c-content" id="maskrom-steps"></div>
                         </div>
-                      </div>
-                      <div class="pf-v6-l-stack__item" id="erase-alert"></div>
-                      <div class="pf-v6-l-stack__item" id="ack-block" hidden>
-                        <label class="pf-v6-c-check" for="ack">
-                          <input class="pf-v6-c-check__input" type="checkbox" id="ack">
-                          <span class="pf-v6-c-check__label" data-i18n="ack.custom">This file is an image for this board and this storage.</span>
-                        </label>
-                      </div>
-                      <div class="pf-v6-l-stack__item" id="ci-ack-block" hidden>
-                        <label class="pf-v6-c-check" for="ci-ack">
-                          <input class="pf-v6-c-check__input" type="checkbox" id="ci-ack">
-                          <span class="pf-v6-c-check__label" data-i18n="ack.ci">I understand that this CI build has not been tested on a board and may not work.</span>
-                        </label>
                       </div>
                       <div class="pf-v6-l-stack__item" id="run-block" hidden>
                         <div class="pf-v6-l-stack pf-m-gutter">
@@ -199,6 +194,23 @@
     </main>
   </div>
 </div>
+<!-- The question before a write, as in Maskrom Studio: src/app.js fills it. -->
+<dialog class="pf-v6-c-backdrop" id="confirm" aria-labelledby="confirm-title">
+  <div class="pf-v6-l-bullseye">
+    <div class="pf-v6-c-modal-box pf-m-md">
+      <header class="pf-v6-c-modal-box__header"><h1 class="pf-v6-c-modal-box__title" id="confirm-title" tabindex="-1" data-i18n="cf.title">Start writing?</h1></header>
+      <div class="pf-v6-c-modal-box__body" id="confirm-body"></div>
+      <footer class="pf-v6-c-modal-box__footer confirm-footer">
+        <label class="pf-v6-c-check" for="confirm-tick">
+          <input class="pf-v6-c-check__input" type="checkbox" id="confirm-tick">
+          <span class="pf-v6-c-check__label" id="confirm-tick-text"></span>
+        </label>
+        <button class="pf-v6-c-button pf-m-primary" type="button" id="confirm-go" disabled><span class="pf-v6-c-button__text" data-i18n="run.connect">Connect and write</span></button>
+        <button class="pf-v6-c-button pf-m-secondary" type="button" id="confirm-stop"><span class="pf-v6-c-button__text" data-i18n="cf.stop">Do not start</span></button>
+      </footer>
+    </div>
+  </div>
+</dialog>
 <script type="module" src="src/app.js?v=WASM_HASH"></script>
 </body>
 </html>

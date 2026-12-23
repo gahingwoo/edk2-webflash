@@ -29,6 +29,7 @@ def bundler():
     return m
 
 
+SHARED = 'shared-texts.js'
 JS = {n: read('src', n) for n in sorted(os.listdir(os.path.join(ROOT, 'src'))) if n.endswith('.js')}
 HTML = read('index.html')
 DEPLOY = read('.github', 'workflows', 'deploy.yml')
@@ -40,11 +41,11 @@ def no_comments(js):
 
 
 def messages():
-    """key -> [English, Chinese] of i18n.js, the escapes left as they are."""
+    """key -> [English, Chinese] of i18n.js and shared-texts.js, the escapes left as they are."""
     text = r"""(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")"""
-    table = JS['i18n.js'].split('const M = {', 1)[1].split('\n};', 1)[0]
-    found = {m[1]: [m[2] or m[3], m[4] or m[5]] for m in re.finditer(r"^  '([\w.]+)': \[%s,\s*%s,?\s*\]," % (text, text), table, re.M)}
-    keys = re.findall(r"^  '([\w.]+)':", table, re.M)
+    table = '\n'.join(JS[f].split(start, 1)[1].split('\n};', 1)[0] for f, start in [('i18n.js', 'const M = {'), (SHARED, 'export const SHARED = {')])
+    found = {m[1]: [m[2] or m[3], m[4] or m[5]] for m in re.finditer(r"^  '([\w.@]+)': \[%s,\s*%s,?\s*\]," % (text, text), table, re.M)}
+    keys = re.findall(r"^  '([\w.@]+)':", table, re.M)
     return found, keys
 
 
@@ -101,8 +102,11 @@ class Texts(unittest.TestCase):
         found, _ = messages()
         used = set()
         for js in JS.values():
-            used |= set(re.findall(r"\bt\('([\w.]+)'", no_comments(js)))
-            used |= set(re.findall(r"'((?:step|alert|channel|review|flash|status|fw|board|win)\.[\w.]+)'", no_comments(js)))
+            used |= set(re.findall(r"\bt\('([\w.@]+)'", no_comments(js)))
+            used |= set(re.findall(r"'((?:step|alert|channel|review|flash|status|fw|board|win|cf|run|next|note|sys|s\.ready|notice)\.[\w.]+)'", no_comments(js)))
+        used |= {f'help.{i}{end}' for i in re.findall(r'data-help-slot="(\w+)"', HTML) + ['uboot', 'whole', 'keepParts', 'uefi', 'spi', 'storage', 'sha'] for end in ('', '.text')}
+        used |= {f'next.{n}' for n in re.findall(r"stop\('(\w+)', ", JS['flash.js'])}
+        used |= {f'file.{k}{end}' for k in re.findall(r"return '(\w+)';", JS['system.js'].split('wrongFile', 1)[1]) for end in ('', '.title')}
         used |= set(re.findall(r'data-i18n(?:-\w+)?="([^"]+)"', HTML))
         self.assertGreater(len(used), 80)
         self.assertEqual(sorted(used - set(found)), [], 'not in src/i18n.js')

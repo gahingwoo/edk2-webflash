@@ -9,8 +9,10 @@ It wraps [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) compil
 
 Requires Chrome or Edge (WebUSB) on Linux or macOS; no drivers needed.
 
-Writing through MaskROM is not supported on Windows for now. If you replaced the
-board's driver there, go back to Rockchip's: in Device Manager, uninstall the
+The page cannot write from Windows. Use
+[Maskrom Studio](https://github.com/gahingwoo/maskrom-studio) there: it writes the
+TaishanPi 3M over USB, and SD cards and drives for the other boards. If you replaced the
+board's driver, go back to Rockchip's: in Device Manager, uninstall the
 board (USB ID 2207) with the box that deletes the driver ticked, unplug it, then
 install Rockchip's DriverAssistant.
 
@@ -29,11 +31,21 @@ The page is a three-step wizard, laid out and worded as Maskrom Studio's.
    ArmSoM CM5-IO or Radxa ROCK 4D.
 2. **What to write**: one of the choices in the table below, and where the UEFI
    image comes from (see [Release channels](#release-channels)).
-3. **Review**: the page lists what will be written and where, and how to put
-   the board into MaskROM. Click **Connect and write** and pick the Rockchip
-   device from the browser prompt. The loader is sent and the board comes back
-   as a new USB device; click **Choose the board** and pick it again. The
-   image is written and the board is reset.
+3. **Connect and write**: put the board in flashing mode (MaskROM) with the
+   steps on the page. The hints and commands are those of your computer's
+   system; another one can be chosen. Click **Write the board**. A short
+   question names the board, what is erased, what is installed and how long it
+   takes; the rest is under Details. Tick the box, click **Connect and write**
+   and pick the Rockchip device from the browser prompt. The loader is sent and
+   the board comes back as a new USB device; click **Choose the board** and pick
+   it again. The image is written and the board is reset. After an error the
+   page says the one thing to do next.
+
+The page does not read back what it wrote: the board reports every part as
+written or not. Maskrom Studio reads the first 32 MiB back; past that the
+loader's answers are not right. It is also the tool for Windows, for Windows
+and Armbian together, and for whole system images: the page says so for a file
+over 32 MiB, and refuses packed files, ISO and WIM files and factory images.
 
 | Board | Choice | Written |
 |---|---|---|
@@ -85,7 +97,7 @@ What to write step, as in Maskrom Studio:
 | CI build | the rolling [`ci` pre-release](https://github.com/gahingwoo/edk2-rk3576/releases/tag/ci), which edk2-rk3576's build workflow replaces after every successful build of main |
 
 A CI build has not been run on a board. The page says so, shows the commit it
-was built from and when, and writes it only after a box saying so is ticked.
+was built from and when, and repeats the warning before the write.
 "Keep the partitions" writes the same range, sectors 64 to 43647, from every
 channel, and the nvdata check runs on every image, so the saved UEFI settings
 stay whichever channel is written.
@@ -97,9 +109,9 @@ is touched, against the size and SHA-256 that `firmware.json` records for it.
 The page is in English and Simplified Chinese: the browser's language, or the
 button in the masthead.
 
-The TaishanPi 3M has no MaskROM button: two pads marked `MSK` are shorted while
-powering on, or F4 is pressed during the boot countdown of a board that
-already runs this firmware.
+The TaishanPi 3M has no MaskROM button: hold the RECOVERY key while powering on
+a board with firmware 0.6.3 or later, press F4 during the boot countdown of an
+older one, or short the two pads marked `MSK` while powering on.
 
 Why the device is picked twice: after `DownloadBoot` the SoC resets and
 re-enumerates. WebUSB drops the old handle, and `requestDevice()` has to be
@@ -112,15 +124,21 @@ index.html            the page: PatternFly 6 Page, Masthead and Wizard markup
 src/app.js            the wizard and what it shows (main thread)
 src/boards.js         boards, their choices, sectors and wording
 src/i18n.js           English and Chinese wording, and the language choice
+src/shared-texts.js   the wording shared with Maskrom Studio, do not edit
+src/system.js         the visitor's system and browser, and files not to write
+src/help.js           the question marks
 src/flash.js          the write sequence, with everything it touches passed in
 src/proxy.js          Promise-based Worker RPC wrapper
 src/worker.js         Dedicated Worker: WASM host, WORKERFS mount manager
 src/theme.js          light or dark from localStorage.theme, else the system
 assets/app.css        page CSS on top of PatternFly
+assets/boards/        the pads to short, from Maskrom Studio, do not edit
 assets/patternfly/    the PatternFly parts the page uses, built by build.sh
 scripts/bundle-firmware.py   downloads the UEFI images at deploy time
+scripts/update-maskrom.py    takes those texts and pictures from one commit of Maskrom Studio
 tests/flash.test.html browser tests of src/flash.js against fakes
 tests/browser.py      runs those tests in headless Chrome (CI), or takes a screenshot
+tests/page_test.py    clicks through the page in headless Chrome (CI)
 tests/wasm_test.py    the WASM build writes a simulated board, in headless Chrome (CI)
 tests/test_bundle.py  tests of the bundler's channel choice
 dist/                 CI-built artefacts (not in tree)

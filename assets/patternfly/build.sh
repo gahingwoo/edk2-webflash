@@ -16,10 +16,10 @@ VERSION=$(grep -o '"version": *"[^"]*"' "$PKG/package.json" | cut -d'"' -f4)
            Card/card Radio/radio Check/check Form/form HelperText/helper-text \
            Alert/alert Progress/progress DescriptionList/description-list List/list \
            ExpandableSection/expandable-section CodeBlock/code-block ActionList/action-list \
-           ToggleGroup/toggle-group; do
+           ToggleGroup/toggle-group Backdrop/backdrop ModalBox/modal-box Popover/popover; do
     cat "$PKG/components/$c.css"
   done
-  for l in Stack/stack; do cat "$PKG/layouts/$l.css"; done
+  for l in Stack/stack Bullseye/bullseye; do cat "$PKG/layouts/$l.css"; done
 } > "$OUT/patternfly-flash.css"
 echo "$VERSION" > "$OUT/VERSION"
 # The variable fonts the base stylesheet names. The icon fonts and background

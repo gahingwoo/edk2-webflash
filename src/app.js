@@ -1,8 +1,10 @@
 // The page: a three-step PatternFly wizard around runFlash() in flash.js.
 import { createFlashWorker } from './proxy.js?v=WASM_HASH';
 import { BOARDS, boardById, customTarget, channelImage, withImage } from './boards.js?v=WASM_HASH';
-import { runFlash, isWindows, accessDenied } from './flash.js?v=WASM_HASH';
-import { t, tr, getLang, setLang, locale, applyStatic } from './i18n.js?v=WASM_HASH';
+import { runFlash, isWindows, accessDenied, nextStep } from './flash.js?v=WASM_HASH';
+import { t, tr, boardName, getLang, setLang, locale, applyStatic } from './i18n.js?v=WASM_HASH';
+import { SYSTEMS, detectSystem, browserName, wrongFile, LARGE_FILE } from './system.js?v=WASM_HASH';
+import { help, fillHelp } from './help.js?v=WASM_HASH';
 
 const WORKER_URL = new URL('./worker.js?v=WASM_HASH', import.meta.url).href;
 const MODULE_URL = new URL('../dist/rkdeveloptool.js?v=WASM_HASH', import.meta.url).href;
@@ -13,6 +15,9 @@ const STEP_KEYS = ['step.board', 'step.firmware', 'step.write'];
 const CHANNELS = ['stable', 'prerelease', 'ci'];
 const REPO_URL = 'https://github.com/gahingwoo/edk2-rk3576';
 const WINDOWS = isWindows();
+const SYSTEM = detectSystem();
+const UDEV = `echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="2207", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-maskrom-studio.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger`;
 
 const ICONS = {
   info: 'M16 1C7.729 1 1 7.729 1 16s6.729 15 15 15 15-6.729 15-15S24.271 1 16 1Zm1.5 22a1.5 1.5 0 1 1-3 0v-5.157l-.188.04a1.5 1.5 0 0 1-.625-2.934l1.956-.416c.112-.024.223-.032.333-.03l.024-.002a1.5 1.5 0 0 1 1.5 1.5v7Zm-.08-12.58c-.38.37-.89.58-1.42.58a1.998 1.998 0 0 1-1.851-2.76c.051-.13.11-.24.19-.35.07-.11.15-.21.25-.3.74-.75 2.08-.75 2.83 0 .09.09.17.19.24.3.08.11.14.22.189.35.05.12.09.24.11.37.03.13.04.26.04.39 0 .53-.21 1.04-.58 1.42Z',
@@ -21,10 +26,11 @@ const ICONS = {
   danger: 'M16 1C7.729 1 1 7.729 1 16s6.729 15 15 15 15-6.729 15-15S24.271 1 16 1Zm-1.5 8a1.5 1.5 0 1 1 3 0v7a1.5 1.5 0 1 1-3 0V9ZM16 25.001a2 2 0 1 1-.001-3.999A2 2 0 0 1 16 25.001Z',
 };
 
-
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' }[c]));
 }
+const studioLink = () => '<a href="https://github.com/gahingwoo/maskrom-studio/releases/latest" target="_blank" rel="noopener">Maskrom Studio</a>';
+const mib = (bytes) => `${(bytes / 1048576).toFixed(1)} MiB`;
 
 // An inline PatternFly alert. `body` and `action` are trusted markup built here.
 function alertHtml(kind, title, body = '', action = '') {
@@ -42,12 +48,15 @@ const state = {
   board: null,        // an entry of BOARDS
   targetId: null,     // a target id of that board, or 'custom'
   file: null,         // File, for 'custom'
+  wrong: null,        // what `file` is when it is no raw image (system.js wrongFile)
+  system: SYSTEM === 'other' ? 'linux' : SYSTEM, // whose hints are shown
   channel: 'stable',  // 'stable', 'prerelease' or 'ci': where the UEFI images come from
   versions: null,     // firmware.json: { channels: { stable, prerelease, ci }, release, images }
   rk: null,           // worker proxy once the tool has loaded
   toolError: null,
   running: false,
   finished: false,
+  failed: false,
 };
 
 // A target as it is written: a UEFI target gets the file of the chosen
@@ -65,7 +74,7 @@ function resolveTarget(board, target) {
 
 function currentTarget() {
   if (!state.board || !state.targetId) return null;
-  if (state.targetId === 'custom') return state.file ? customTarget(state.file) : null;
+  if (state.targetId === 'custom') return state.file && !state.wrong ? customTarget(state.file) : null;
   const target = state.board.targets.find((x) => x.id === state.targetId);
   return target ? resolveTarget(state.board, target) : null;
 }
@@ -118,7 +127,7 @@ function renderBoards() {
     const desc = t('board.desc', { soc: b.soc, storage: tr(b.storage), version: stableVersionOf(b) || (b.source ? b.source.name : 'edk2-rk3576') });
     return `<div class="pf-v6-c-radio">
       <input class="pf-v6-c-radio__input" type="radio" name="board" id="board-${b.id}" value="${b.id}"${checked ? ' checked' : ''}>
-      <label class="pf-v6-c-radio__label" for="board-${b.id}">${esc(b.name)}</label>
+      <label class="pf-v6-c-radio__label" for="board-${b.id}">${esc(boardName(b))}</label>
       <span class="pf-v6-c-radio__description">${esc(desc)}</span>
     </div>`;
   }).join('');
@@ -129,8 +138,8 @@ function renderBoards() {
   // Boards whose firmware comes from another repository, named after it.
   const own = BOARDS.filter((b) => b.source).map((b) => {
     const r = boardRelease(b);
-    return ' ' + (r ? t('board.note.other', { board: esc(b.name), repo: esc(b.source.name), link: releaseLink(r) })
-      : t('board.note.otherLatest', { board: esc(b.name), link: `<a href="https://github.com/${esc(b.source.repo)}/releases">${esc(b.source.name)}</a>` }));
+    return ' ' + (r ? t('board.note.other', { board: esc(boardName(b)), repo: esc(b.source.name), link: releaseLink(r) })
+      : t('board.note.otherLatest', { board: esc(boardName(b)), link: `<a href="https://github.com/${esc(b.source.repo)}/releases">${esc(b.source.name)}</a>` }));
   }).join('');
   $('release-note').innerHTML += own;
 }
@@ -209,17 +218,14 @@ $('channel-group').addEventListener('click', (e) => {
   state.channel = button.dataset.channel;
   state.reached = Math.min(state.reached, 1);
   state.finished = false;
-  $('ci-ack').checked = false;
   render();
 });
 
 function renderTargets() {
   const b = state.board;
   if (!b) return;
-  $('windows-note').innerHTML = b.windows === false ? ''
-    : t('fw.windowsNote', { link: `<a href="https://github.com/gahingwoo/maskrom-studio/releases/latest">Maskrom Studio</a>` });
-  $('windows-note').parentElement.hidden = b.windows === false;
-  $('firmware-lead').textContent = t('fw.lead', { storage: tr(b.storage), board: b.name });
+  $('studio-note').innerHTML = t(b.both === false ? 'fw.studio.one' : 'fw.studio', { link: studioLink() });
+  $('firmware-lead').innerHTML = `${esc(t('fw.lead', { storage: tr(b.storage), board: boardName(b) }))} ${help(b.storageBytes ? 'spi' : 'storage')}`;
   renderChannels();
   const rows = b.targets.map((x) => {
     const r = resolveTarget(b, x);
@@ -228,16 +234,28 @@ function renderTargets() {
       label: x.image && r ? `${tr(x.label)} ${r.version || stableVersionOf(b) || ''}`.trim() : tr(x.label),
       note: r ? tr(x.note) : t('fw.notInChannel'),
       disabled: !r,
+      help: x.id === 'uboot' ? 'uboot' : x.keepsSettings ? 'keepParts' : b.storageBytes ? 'uefi' : 'whole',
     };
   });
   rows.push({ id: 'custom', label: t('fw.custom'), note: t('fw.custom.note') });
   $('target-radios').innerHTML = rows.map((r) => `<div class="pf-v6-c-radio${r.disabled ? ' pf-m-disabled' : ''}">
       <input class="pf-v6-c-radio__input" type="radio" name="target" id="target-${r.id}" value="${r.id}"${state.targetId === r.id ? ' checked' : ''}${r.disabled ? ' disabled' : ''}>
-      <label class="pf-v6-c-radio__label${r.disabled ? ' pf-m-disabled' : ''}" for="target-${r.id}">${esc(r.label)}</label>
+      <span class="radio-line"><label class="pf-v6-c-radio__label${r.disabled ? ' pf-m-disabled' : ''}" for="target-${r.id}">${esc(r.label)}</label>${r.help ? ` ${help(r.help)}` : ''}</span>
       <span class="pf-v6-c-radio__description">${esc(r.note)}</span>
     </div>`).join('');
   $('file-row').hidden = state.targetId !== 'custom';
-  $('file-name').textContent = state.file ? `${state.file.name}, ${(state.file.size / 1048576).toFixed(1)} MiB` : t('fw.noFile');
+  $('file-name').textContent = state.file ? `${state.file.name}, ${mib(state.file.size)}` : t('fw.noFile');
+  renderFileAlert();
+}
+
+// A file this page cannot write, or one Maskrom Studio is better for.
+function renderFileAlert() {
+  const file = state.targetId === 'custom' ? state.file : null;
+  const html = !file ? ''
+    : state.wrong ? alertHtml('danger', t(`file.${state.wrong}.title`), `<p>${t(`file.${state.wrong}`, { link: studioLink() })}</p>`)
+    : file.size > LARGE_FILE ? alertHtml('info', t('file.large.title', { size: mib(file.size) }), `<p>${t('file.large', { link: studioLink() })}</p>`) : '';
+  $('file-alert').innerHTML = html;
+  $('file-alert').hidden = !html;
 }
 
 $('target-radios').addEventListener('change', (e) => {
@@ -245,68 +263,158 @@ $('target-radios').addEventListener('change', (e) => {
   state.targetId = e.target.value;
   state.reached = Math.min(state.reached, 1);
   state.finished = false;
-  $('ack').checked = false;
-  $('ci-ack').checked = false;
   render();
   // render() draws the radios again: give the focus back to the chosen one.
   $(`target-${state.targetId}`)?.focus();
 });
 $('file-button').addEventListener('click', () => $('file-input').click());
-$('file-input').addEventListener('change', () => {
-  state.file = $('file-input').files[0] || null;
+$('file-input').addEventListener('change', async () => {
+  const file = $('file-input').files[0] || null;
+  const wrong = file ? await wrongFile(file).catch(() => null) : null;
+  if (state.running) return;
+  state.file = file;
+  state.wrong = wrong;
   state.reached = Math.min(state.reached, 1);
-  $('ack').checked = false;
   render();
 });
 
-// ── Step 3: review and write ───────────────────────────────────────────────
-function dl(term, desc) {
+// ── Step 3: connect and write ───────────────────────────────────────────────
+function dl(term, desc, helpId) {
   return `<div class="pf-v6-c-description-list__group">
-    <dt class="pf-v6-c-description-list__term"><span class="pf-v6-c-description-list__text">${esc(term)}</span></dt>
+    <dt class="pf-v6-c-description-list__term"><span class="pf-v6-c-description-list__text">${esc(term)}${helpId ? ` ${help(helpId)}` : ''}</span></dt>
     <dd class="pf-v6-c-description-list__description"><div class="pf-v6-c-description-list__text">${desc}</div></dd>
   </div>`;
+}
+
+// "UEFI firmware, whole image 0.6.3", or the name of the file chosen here.
+function whatText(board, target) {
+  if (target.blob) return target.fileName;
+  const v = target.version || (target.image ? stableVersionOf(board) : null);
+  return target.image && v ? `${tr(target.label)} ${v}` : tr(target.label);
 }
 
 function renderReview() {
   const b = state.board;
   const tg = currentTarget();
   if (!b || !tg) return;
-  const v = tg.version || (tg.image ? stableVersionOf(b) : null);
-  const what = tg.image && v ? `${tr(tg.label)} ${v}` : tr(tg.label);
-  const size = tg.blob ? `${(tg.blob.size / 1048576).toFixed(1)} MiB`
-    : tg.slice ? t('review.size.part', { mib: ((tg.slice[1] - tg.slice[0]) / 1048576).toFixed(1) }) : t('review.size.whole');
+  $('review').innerHTML = dl(t('review.board'), esc(boardName(b))) + dl(t('review.firmware'), esc(whatText(b, tg)));
+  renderSystem();
+  const list = (tag, items) => `<${tag} class="pf-v6-c-list">${items.map((s) => `<li>${esc(s)}</li>`).join('')}</${tag}>`;
+  const r = b.ready;
+  $('maskrom-steps').innerHTML = (b.cable === 'usb-a' ? '' : `<p>${esc(t('s.ready.cable'))}</p>`)
+    + list('ol', r ? r.steps.map((k) => t(k)) : b.maskrom.map(tr))
+    + (r ? `<p>${esc(t(r.or[0]))}</p>${list('ul', r.or.slice(1).map((k) => t(k)))}` : '')
+    + (r ? `<img class="maskrom-picture" src="${esc(r.picture)}?v=WASM_HASH" alt="${esc(t('s.ready.photo'))}">` : '')
+    + `<p>${esc(t('s.ready.dark'))} ${t('maskrom.more', { docs: `<a href="https://edk2-rk3576.gahingwoo.com/flash.html" target="_blank" rel="noopener">${esc(t('maskrom.docs'))}</a>` })}</p>`;
+}
+
+// Hints and commands for one system: the visitor's own, unless they choose
+// another. Writing always depends on the one the page is open on.
+function renderSystem() {
+  const s = state.system;
+  $('system-group').innerHTML = SYSTEMS.map((x) => `<div class="pf-v6-c-toggle-group__item"><button type="button" class="pf-v6-c-toggle-group__button${x === s ? ' pf-m-selected' : ''}" data-system="${x}" aria-pressed="${x === s}"><span class="pf-v6-c-toggle-group__text">${esc(t(`sys.${x}`))}</span></button></div>`).join('');
+  const own = SYSTEM === 'other' || s === SYSTEM ? '' : `<p class="muted">${esc(t('sys.other', { system: t(`sys.${SYSTEM}`) }))}</p>`;
+  const text = {
+    windows: () => `${WINDOWS ? '' : `<p>${esc(t('win.off'))}. ${t('win.studio', { link: studioLink() })}</p>`}<p>${esc(t('win.driver'))}</p>`,
+    macos: () => `<p>${esc(t('help.usbDriver.text@darwin'))}</p>`,
+    linux: () => `<p>${esc(t('sys.linux.text'))}</p>
+      <div class="pf-v6-c-code-block"><div class="pf-v6-c-code-block__content"><pre class="pf-v6-c-code-block__pre"><code class="pf-v6-c-code-block__code">${esc(UDEV)}</code></pre></div></div>
+      <button class="pf-v6-c-button pf-m-link pf-m-inline" type="button" id="copy-command"><span class="pf-v6-c-button__text">${esc(t('sys.copy'))}</span></button>`,
+  }[s]();
+  $('system-text').innerHTML = own + text;
+}
+$('system-group').addEventListener('click', (e) => {
+  const button = e.target.closest('button[data-system]');
+  if (!button || button.dataset.system === state.system) return;
+  state.system = button.dataset.system;
+  renderSystem();
+  $('system-group').querySelector('[aria-pressed="true"]').focus();
+});
+$('system-text').addEventListener('click', async (e) => {
+  const button = e.target.closest('#copy-command');
+  if (!button) return;
+  try { await navigator.clipboard.writeText(UDEV); } catch (err) { return; }
+  button.querySelector('.pf-v6-c-button__text').textContent = t('sys.copied');
+});
+
+// ── The question before a write ────────────────────────────────────────────
+// In sight: the board, what is erased, what is installed, how long; the box to
+// tick and the buttons stay below them. Everything else is under Details.
+function confirmFacts() {
+  const b = state.board;
+  const tg = currentTarget();
+  const where = tr(b.storage);
+  const large = (tg.blob?.size || 0) > LARGE_FILE;
+  const kind = tg.keepsSettings ? 'keep' : b.storageBytes ? 'replace' : 'erase';
   const own = tg.image ? boardRelease(b) : null;
   const info = tg.image && !b.source ? channelInfo(tg.channel || 'stable') : null;
   let source = '';
   if (own) source = t('review.source.other', { repo: esc(b.source.name), link: releaseLink(own) });
   else if (info && tg.channel === 'ci') source = t('review.source.ci', { commit: commitLink(info.commit), time: esc(when(info.published)) });
   else if (info) source = t(info.prerelease && !info.same ? 'review.source.prerelease' : 'review.source.release', { link: releaseLink(info) });
-  $('review').innerHTML = dl(t('review.board'), esc(b.name))
-    + dl(t('review.firmware'), esc(what))
-    + (source ? dl(t('review.source'), source) : '')
-    + dl(t('review.file'), `<span class="detail">${esc(tg.fileName || tg.file)}</span>`)
-    + (tg.sha256 ? dl(t('review.sha'), t('review.sha.value', { sha: `<span class="detail">${esc(tg.sha256)}</span>` })) : '')
-    + dl(t('review.to'), esc(t('review.to.value', { storage: tr(b.storage), lba: tg.lba, size })));
-  const isCi = tg.image && tg.channel === 'ci';
-  $('review-alert').innerHTML = isCi && info ? channelAlert(info, channelInfo('stable')) : '';
-  $('review-alert').hidden = !isCi;
-  $('erase-alert').innerHTML = alertHtml('warning', t('review.replaces'), `<p>${esc(tr(tg.erases))}</p>`);
-  $('maskrom-steps').innerHTML = b.maskrom.map((s) => `<li>${esc(tr(s))}</li>`).join('');
-  const link = (b.maskromNote ? esc(tr(b.maskromNote)) + ' ' : '')
-    + (b.maskromLink ? `<a href="${esc(b.maskromLink.href)}" target="_blank" rel="noopener">${esc(tr(b.maskromLink.text))}</a>. ` : '');
-  $('maskrom-more').innerHTML = link + t('maskrom.more', {
-    docs: `<a href="https://edk2-rk3576.gahingwoo.com/flash.html">${esc(t('maskrom.docs'))}</a>`,
-  });
-  $('ack-block').hidden = state.targetId !== 'custom';
-  $('ci-ack-block').hidden = !isCi;
+  const size = tg.blob ? mib(tg.blob.size)
+    : tg.slice ? t('review.size.part', { mib: ((tg.slice[1] - tg.slice[0]) / 1048576).toFixed(1) }) : t('review.size.whole');
+  return {
+    erases: kind === 'erase',
+    tick: t(kind === 'erase' ? 'cf.tick' : 'cf.tick.fw', { what: where }),
+    body: `<div class="pf-v6-l-stack pf-m-gutter">
+      <div class="pf-v6-l-stack__item">${kind === 'keep' ? alertHtml('info', t('cf.keep', { where }), `<p>${esc(t('cf.now.fw'))}</p>`)
+        : alertHtml(kind === 'erase' ? 'danger' : 'warning', t(kind === 'erase' ? 'cf.erase' : 'cf.replaced', { where }), `<p>${esc(tr(tg.erases))}</p>`)}</div>
+      <div class="pf-v6-l-stack__item"><dl class="pf-v6-c-description-list pf-m-horizontal pf-m-compact">${
+        dl(t('cf.board'), esc(boardName(b))) + dl(t('cf.install'), esc(whatText(b, tg))) + dl(t('cf.time'), esc(t(large ? 'cf.time.large' : 'cf.time.short')))}</dl></div>
+      ${info && tg.channel === 'ci' ? `<div class="pf-v6-l-stack__item">${alertHtml('warning', t('ci.title'))}</div>` : ''}
+      <div class="pf-v6-l-stack__item"><div class="pf-v6-c-expandable-section" id="confirm-more">
+        <div class="pf-v6-c-expandable-section__toggle"><button class="pf-v6-c-button pf-m-link" type="button" id="confirm-more-toggle" aria-expanded="false" aria-controls="confirm-more-content">
+          <span class="pf-v6-c-button__icon pf-m-start">${$('log-toggle').querySelector('.pf-v6-c-expandable-section__toggle-icon').outerHTML}</span>
+          <span class="pf-v6-c-button__text">${esc(t('cf.more'))}</span></button></div>
+        <div class="pf-v6-c-expandable-section__content" id="confirm-more-content" hidden><dl class="pf-v6-c-description-list pf-m-horizontal pf-m-compact">${
+          (kind === 'keep' ? dl(t('cf.what'), esc(tr(tg.erases))) : '')
+          + (source ? dl(t('review.source'), source) : '')
+          + dl(t('review.file'), `<span class="detail">${esc(tg.fileName || tg.file)}</span>`)
+          + (tg.sha256 ? dl(t('review.sha'), `<span class="detail">${esc(tg.sha256)}</span>`, 'sha') : '')
+          + dl(t('review.to'), esc(t('review.to.value', { storage: where, lba: tg.lba, size })))
+          + dl(t('cf.checked'), esc(t(tg.sha256 ? 'cf.checked.image' : 'cf.checked.file')))
+          + dl(t('cf.readBack'), esc(t('cf.readBack.no')))}</dl></div>
+      </div></div>
+    </div>`,
+  };
 }
 
-// Whether the write needs a box ticked first: a file from this computer, or a CI build.
-function needsAck() {
-  const target = currentTarget();
-  if (state.targetId === 'custom' && !$('ack').checked) return true;
-  return !!(target?.image && target.channel === 'ci' && !$('ci-ack').checked);
+let armed = false; // true two seconds after the window opened: time to read
+let armTimer = 0;
+function renderConfirmGo() { $('confirm-go').disabled = !armed || !$('confirm-tick').checked; }
+function openConfirm() {
+  if (state.running || !currentTarget()) return;
+  const f = confirmFacts();
+  $('confirm-body').innerHTML = f.body;
+  $('confirm-tick-text').textContent = f.tick;
+  $('confirm-tick').checked = false;
+  $('confirm-go').classList.toggle('pf-m-danger', f.erases);
+  $('confirm-go').classList.toggle('pf-m-primary', !f.erases);
+  armed = false;
+  clearTimeout(armTimer);
+  armTimer = setTimeout(() => { armed = true; renderConfirmGo(); }, 2000);
+  renderConfirmGo();
+  $('confirm').showModal();
+  $('confirm-title').focus();
 }
+$('confirm-tick').addEventListener('change', renderConfirmGo);
+$('confirm-stop').addEventListener('click', () => $('confirm').close());
+$('confirm-body').addEventListener('click', (e) => {
+  const toggle = e.target.closest('#confirm-more-toggle');
+  if (!toggle) return;
+  const open = $('confirm-more-content').hidden;
+  $('confirm-more-content').hidden = !open;
+  $('confirm-more').classList.toggle('pf-m-expanded', open);
+  toggle.setAttribute('aria-expanded', String(open));
+});
+// The browser shows its device prompt only for a click, so the write starts
+// in this one.
+$('confirm-go').addEventListener('click', (e) => {
+  if (!e.isTrusted || !armed || !$('confirm-tick').checked) return;
+  $('confirm').close();
+  start();
+});
 
 function setProgress(percent, title) {
   if (title != null) $('progress-title').textContent = title;
@@ -345,7 +453,7 @@ function onStdout(text) {
 
 // Writing through MaskROM is off on Windows (flash.js runFlash refuses it too).
 function winHint() {
-  return alertHtml('warning', t('win.off'), `<p>${esc(t('win.driver'))}</p>`);
+  return alertHtml('warning', t('win.off'), `<p>${t('win.studio', { link: studioLink() })}</p>`);
 }
 
 // The second device prompt needs its own click: show a button and wait for it.
@@ -376,11 +484,13 @@ async function start() {
   if (WINDOWS || !state.rk || state.running || !board || !target) return;
   state.running = true;
   state.finished = false;
+  state.failed = false;
   $('run-block').hidden = false;
   $('run-alert').innerHTML = '';
   $('log').textContent = '';
   setProgress(0, t('run.starting'));
   render();
+  $('progress').scrollIntoView({ block: 'nearest' });
   try {
     await runFlash({
       rk: state.rk,
@@ -392,30 +502,36 @@ async function start() {
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return await r.blob();
         } catch (e) {
-          throw new Error(t('flash.download', { name: name.replace(/\?.*/, ''), why: e.message }));
+          throw Object.assign(new Error(t('flash.download', { name: name.replace(/\?.*/, ''), why: e.message })), { next: 'reload' });
         }
       },
       board, target,
       ui: { status: (t) => setProgress(null, t), log, progress: (p) => setProgress(p), reconnect },
     });
     setProgress(100, t('run.written'));
-    $('run-alert').innerHTML = alertHtml('success', t('run.written'), `<p>${esc(tr(target.done))}</p>`);
+    $('run-alert').innerHTML = alertHtml('success', t('run.written'), `<p>${esc(tr(target.done))}</p><p>${esc(t('run.notReadBack'))}</p>`);
     log('\n' + tr(target.done));
     state.finished = true;
   } catch (err) {
     const cancelled = err && err.name === 'NotFoundError';
     const denied = !err?.partly && accessDenied(err);
     const message = cancelled ? t('run.noDevice.body') : denied ? t('run.denied') : (err.message || String(err));
+    const next = cancelled ? 'device' : nextStep(err);
+    const nextText = !next ? '' : next !== 'access' ? t(`next.${next}`) : t(SYSTEM === 'macos' ? 'next.access.macos' : 'next.access.linux');
+    state.failed = true;
     setProgress(null, t('run.stopped'));
-    $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'), `<p>${esc(message)}</p>`);
+    $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'),
+      `<p>${esc(message)}</p>${nextText ? `<p>${esc(t('next.lead'))} ${esc(nextText)}</p>` : ''}`);
     log('\n' + message, 'err');
     if (denied) log(String(err.message || err), 'dim');
     if (!cancelled) setLogOpen(true);
   } finally {
     state.running = false;
     render();
+    $('run-alert').scrollIntoView({ block: 'nearest' });
   }
 }
+window.addEventListener('beforeunload', (e) => { if (state.running) e.preventDefault(); });
 
 // ── Wizard frame ───────────────────────────────────────────────────────────
 function canLeave(step) {
@@ -429,7 +545,7 @@ function goTo(step) {
   for (let s = 0; s < step; s++) if (!canLeave(s)) return;
   state.step = step;
   state.reached = Math.max(state.reached, step);
-  if (step !== 2) { $('run-block').hidden = true; state.finished = false; }
+  if (step !== 2) { $('run-block').hidden = true; state.finished = false; state.failed = false; }
   setNavOpen(false);
   render();
   $('wizard-main').scrollTop = 0;
@@ -447,12 +563,11 @@ document.querySelectorAll('.pf-v6-c-wizard__nav-link').forEach((link) => {
   link.addEventListener('click', () => goTo(+link.dataset.step));
 });
 $('back').addEventListener('click', () => goTo(state.step - 1));
-$('next').addEventListener('click', () => { if (state.step === 2) start(); else goTo(state.step + 1); });
-$('ack').addEventListener('change', render);
-$('ci-ack').addEventListener('change', render);
+$('next').addEventListener('click', () => { if (state.step === 2) openConfirm(); else goTo(state.step + 1); });
 $('lang-toggle').addEventListener('click', () => {
   setLang(getLang() === 'zh' ? 'en' : 'zh');
   applyStatic();
+  fillHelp();
   renderNotices();
   renderBoards();
   render();
@@ -481,16 +596,14 @@ function render() {
   if (state.step < 2) {
     label.textContent = t('next');
     next.disabled = !canLeave(state.step);
-    if (state.step === 1 && state.targetId === 'custom' && !state.file) note = t('note.chooseFile');
+    if (state.step === 1 && state.targetId === 'custom' && !currentTarget()) note = t(state.wrong ? 'note.chooseOther' : 'note.chooseFile');
   } else {
-    label.textContent = state.running ? t('run.writing') : state.finished ? t('run.again') : t('run.connect');
-    const needAck = needsAck();
-    next.disabled = WINDOWS || state.running || !state.rk || !navigator.usb || needAck;
-    if (WINDOWS) note = t('win.off');
+    label.textContent = state.running ? t('run.writing') : state.finished ? t('run.again') : state.failed ? t('run.retry') : t('run.open');
+    next.disabled = WINDOWS || state.running || !state.rk || !navigator.usb;
+    if (WINDOWS) note = t('win.note');
     else if (!navigator.usb) note = t('note.noUsb');
     else if (state.toolError) note = t('note.toolError');
     else if (!state.rk) note = t('note.loading');
-    else if (needAck) note = t('note.ack');
     else if (state.running) note = t('note.running');
   }
   $('back').hidden = state.step === 0;
@@ -500,6 +613,7 @@ function render() {
 
 // ── Start ──────────────────────────────────────────────────────────────────
 applyStatic();
+fillHelp();
 renderBoards();
 render();
 
@@ -515,7 +629,7 @@ fetch('./firmware.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : n
 if (WINDOWS) {
   setNotice('usb', () => winHint());
 } else if (!navigator.usb) {
-  setNotice('usb', () => alertHtml('warning', t('notice.noUsb.title'), `<p>${esc(t('notice.noUsb.body'))}</p>`));
+  setNotice('usb', () => alertHtml('warning', t('notice.noUsb.title', { browser: browserName() || t('notice.noUsb.this') }), `<p>${esc(t(SYSTEM === 'other' ? 'notice.noUsb.phone' : 'notice.noUsb.body'))}</p>`));
 } else if (!self.crossOriginIsolated) {
   // The service worker in index.html reloads the page once it is installed.
   // If the page is still not isolated after that, say so.

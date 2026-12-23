@@ -18,7 +18,8 @@
 // firmware in another repository, without channels: its image is the one of
 // firmware.json "boards".
 //
-// Wording is L(English, Chinese); the page shows it with tr().
+// Wording is L(English, Chinese); the page shows it with tr(). `ready` names
+// texts of shared-texts.js instead; the page shows those with t().
 import { L } from './i18n.js?v=WASM_HASH';
 
 const SECTOR = 512;
@@ -58,7 +59,7 @@ const BUTTON_STEPS = [
   L('Release the button.', '松开按键。'),
 ];
 
-// The ROCK 4D's USB-C port only supplies power (its data pins are not
+// `cable: 'usb-a'`: the ROCK 4D's USB-C port only supplies power (its data pins are not
 // connected); the download port is the USB-A port wired to the SoC's OTG
 // controller, with a USB-A to USB-A cable.
 const ROCK4D_STEPS = [
@@ -85,6 +86,7 @@ export const BOARDS = [
     storage: SPI,
     storageBytes: 16 * MIB,
     maskrom: ROCK4D_STEPS,
+    cable: 'usb-a',
     targets: [
       {
         id: 'uefi', label: L('UEFI firmware', 'UEFI 固件'), image: 'rock4d', file: 'rock4d-spi-edk2.img', lba: 0,
@@ -136,17 +138,12 @@ export const BOARDS = [
     name: 'JLCLab (LCKFB) TaishanPi 3M',
     soc: 'RK3576', ...RK3576,
     storage: EMMC,
-    maskrom: [
-      L('This board has no MaskROM button. Power it off and connect the USB-C port marked OTG+DP to this computer.',
-        '这块开发板没有 MaskROM 按键。断电后把标有 OTG+DP 的 USB-C 口连接到这台电脑。'),
-      L('Short the two pads marked MSK, under the RK3576 silkscreen, and power the board on.',
-        '短接 RK3576 丝印下方标有 MSK 的两个焊盘，然后给开发板上电。'),
-    ],
-    maskromNote: L('A board that already runs this firmware gets there without the pads: press F4 during the boot countdown.',
-      '已经运行此固件的开发板不需要短接焊盘：在启动倒计时期间按 F4 即可。'),
-    maskromLink: {
-      text: L('Photo of the MSK pads', 'MSK 焊盘照片'),
-      href: 'tspi3m-msk-pads.png',
+    // Maskrom Studio's steps (shared-texts.js): the RECOVERY key with edk2-rk3576
+    // 0.6.3 or later on the board, F4 with an older one, the MSK pads else.
+    ready: {
+      steps: ['s.ready.tspi3m.1', 's.ready.tspi3m.2'],
+      or: ['s.ready.alt.tspi3m', 's.ready.alt.tspi3m.1', 's.ready.alt.tspi3m.2', 's.ready.alt.tspi3m.3'],
+      picture: 'assets/boards/tspi3m-maskrom.jpg',
     },
     targets: [
       {
@@ -171,15 +168,15 @@ export const BOARDS = [
     name: 'JLCLab (LCKFB) TaishanPi 1M',
     soc: 'RK3566', ...RK3566,
     storage: EMMC,
-    // Firmware from quartz64_uefi, not edk2-rk3576; no Windows.
+    // Firmware from quartz64_uefi, not edk2-rk3576. Not Windows and Armbian
+    // together.
     source: { repo: 'gahingwoo/quartz64_uefi', name: 'quartz64_uefi' },
-    windows: false,
-    maskrom: [
-      L('Power the board off and connect its USB-C port to this computer.', '断开开发板电源，把它的 USB-C 口连接到这台电脑。'),
-      L('Short the GND and MSK pads below the micro HDMI port and power the board on.', '短接 Micro HDMI 口下方的 GND 和 MSK 焊盘，然后给开发板上电。'),
-    ],
-    maskromNote: L('A board that already runs this firmware gets there without the pads: choose "Reset to MaskROM" in the Boot Manager. If MaskROM was left waiting for a long time and the loader is not accepted, power the board off and enter MaskROM again.',
-      '已经运行此固件的开发板不需要短接焊盘：在启动管理器中选择“Reset to MaskROM”。如果 MaskROM 等待太久、加载程序发送失败，请断电后重新进入 MaskROM。'),
+    both: false,
+    ready: {
+      steps: ['s.ready.tspi1m.1', 's.ready.tspi1m.2', 's.ready.tspi1m.3'],
+      or: ['s.ready.alt.tspi1m', 's.ready.alt.tspi1m.1', 's.ready.alt.tspi1m.2'],
+      picture: 'assets/boards/tspi1m-maskrom.jpg',
+    },
     targets: [
       {
         id: 'uefi', label: UEFI_WHOLE, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img', lba: 0,
