@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>rkdeveloptool in WebAssembly</title>
+<!-- runFlash() with the real WASM build in dist/ and a pretend board
+     (fake-usb.js). Run by tests/wasm_test.py, which sends the headers for
+     cross-origin isolation. -->
+<pre id="out"></pre>
+<script type="module">
+import { boardById, customTarget } from '../src/boards.js?v=WASM_HASH';
+import { runFlash } from '../src/flash.js?v=WASM_HASH';
+import { createFlashWorker } from '../src/proxy.js?v=WASM_HASH';
+import { setLang } from '../src/i18n.js?v=WASM_HASH';
+setLang('en', false);
+
+const MIB = 1048576;
+const out = document.getElementById('out');
+let failed = 0, passed = 0;
+function ok(cond, name) { cond ? passed++ : failed++; out.textContent += `${cond ? 'PASS' : 'FAIL'} ${name}\n`; }
+const at = (path) => new URL(path, import.meta.url).href;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const image = new Uint8Array(MIB + 512);
+image.forEach((_, i) => { image[i] = (i * 7 + (i >> 9)) & 0xff; });
+
+let n = 0;
+async function write(options) {
+  const channel = `board-${++n}`;
+  const lines = [];
+  const board = JSON.stringify({ storages: { 1: 64 * MIB }, defaultStorage: 1, loaderLooksLikeMaskrom: true, ...options });
+  const add = (l) => lines.push(l);
+  const rk = await createFlashWorker({
+    workerUrl: at(`./wasm-worker.js?${new URLSearchParams({ board, channel })}`),
+    moduleUrl: at('../dist/rkdeveloptool.js'), wasmUrl: at('../dist/rkdeveloptool.wasm'), onStdout: add, onStderr: add,
+  });
+  const usb = { requestDevice: async () => ({ serialNumber: '', productId: 0x350e, productName: '' }) };
+  const ui = { status() {}, progress() {}, log: add, reconnect: async (request) => { await sleep(1500); await request(); } };
+  let error = null;
+  try {
+    await runFlash({ rk, usb, ui, nav: { userAgent: 'X11; Linux' }, board: boardById('cm5io'), target: customTarget(new File([image], 'a.img')),
+      fetchBlob: async (url) => (await fetch(at('../' + url))).blob() });
+  } catch (e) { error = e.message; }
+  const c = new BroadcastChannel(channel);
+  const seen = await new Promise((r) => { c.onmessage = (e) => { if (e.data.bytes) r(e.data); }; c.postMessage({ ask: image.length }); });
+  c.close();
+  rk.terminate();
+  return { error, lines, ...seen, writes: seen.log.filter((l) => l === 'cmd 0x15').length, same: seen.bytes.every((b, i) => b === image[i]) };
+}
+
+try {
+  ok(self.crossOriginIsolated, 'the page is cross-origin isolated, as the site is');
+  const good = await write({});
+  ok(good.error === null && good.same && good.resets === 1 && good.loaderBytes > 1000, `status 0: written and reset (${good.error})`);
+  if (good.error) out.textContent += good.lines.join('\n') + '\n';
+  for (const writeStatus of [1, 2, 3]) {
+    const r = await write({ writeStatus });
+    ok(/The write failed.*as partly written/.test(r.error) && r.writes === 1 && r.resets === 0, `status ${writeStatus}: a failure at the first block, no reset (${r.error}; ${r.writes} writes)`);
+  }
+  const small = await write({ storages: { 1: MIB } });
+  ok(/does not fit.*Nothing was written/.test(small.error) && small.writes === 0, `an image one sector larger than the storage: ${small.error}`);
+  const fits = await write({ storages: { 1: MIB + 512 } });
+  ok(fits.error === null && fits.same, `an image as large as the storage (${fits.error})`);
+} catch (e) { ok(false, e.stack || e.message); }
+out.textContent += `\n${passed} passed, ${failed} failed\n`;
+document.title = failed ? 'FAILED' : 'passed';
+</script>

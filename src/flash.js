@@ -193,8 +193,31 @@ export async function checkDownload(blob, target) {
   }
 }
 
+// The bytes a write covers on the storage. An Android sparse image is
+// unpacked while it is written: its header says how large it becomes.
+export async function writtenSize(blob) {
+  const v = new DataView(await blob.slice(0, 28).arrayBuffer());
+  if (v.byteLength < 28 || v.getUint32(0, true) !== 0xed26ff3a) return { bytes: Math.ceil(blob.size / SECTOR) * SECTOR, sparse: false };
+  return { bytes: v.getUint32(12, true) * v.getUint32(16, true), sparse: true };
+}
+
+// The storage size in sectors as the board's loader reports it, or 0. Asked
+// up to three times: it is the first command after the loader came up.
+async function flashSectors(rk, tool, ui) {
+  for (let i = 0; i < 3; i++) {
+    if (i) await rk.sleep?.(1000);
+    ui.log(`\n$ ${tool} rfi`);
+    const r = await rk.run(['rfi']);
+    const n = r.exitCode === 0 ? Number(/Flash Size:\s*(\d+)\s*Sectors/.exec((r.lines || []).join('\n'))?.[1] || 0) : 0;
+    if (n) return n;
+  }
+  return 0;
+}
+
 export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
   if (isWindows(nav)) throw new Error(t('win.off'));
+  const tool = 'rkdeveloptool';
+  let began = false; // a write was started and not all of them are done
   let loaderMount = null;
   let fwMount = null;
   const tailMounts = [];
@@ -259,19 +282,35 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       ui.log('The device is already in loader mode.', 'dim');
     }
 
+    // Nothing is written that does not fit what the board says it has.
+    const writes = [...tailMounts, { lba: target.lba, mount: fwMount }];
+    const blobs = [...tail.map((r) => fwBlob.slice(r.start, r.end)), part];
+    for (const [i, w] of writes.entries()) Object.assign(w, await writtenSize(blobs[i]));
+    const flash = await flashSectors(rk, tool, ui) * SECTOR;
+    if (!flash) throw new Error(t('flash.noSize'));
+    const end = Math.max(...writes.map((w) => w.lba * SECTOR + w.bytes));
+    ui.log(`Flash: ${flash} bytes. The write ends at byte ${end}.`, 'dim');
+    if (end > flash) throw new Error(t('flash.tooLarge', { storage: tr(board.storage), end, flash }));
+
     ui.status(t('status.writing', { storage: tr(board.storage) }));
     // The parts after the settings first: the FIT header that points at
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
-    for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
+    for (const { lba, mount } of writes) {
+      began = true;
       ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
-      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+      if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode }));
     }
+
+    began = false;
 
     ui.log('\n$ rkdeveloptool rd');
     await rk.run(['rd']);
     ui.progress(100);
+  } catch (err) {
+    if (!began) throw err;
+    throw Object.assign(new Error(`${err.message} ${t('flash.partly', { storage: tr(board.storage) })}`), { partly: true });
   } finally {
     if (loaderMount) await rk.umount(loaderMount).catch(() => {});
     if (fwMount) await rk.umount(fwMount).catch(() => {});

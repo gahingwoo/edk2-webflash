@@ -7,7 +7,7 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, writtenSize, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -96,14 +96,16 @@ async function tspi1mImage(images = RKBIN_FIT, opts) {
 }
 async function firstSector(blob) { return new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0, true); }
 
-function fakes({ serial = '', dbExit = 0, wlExit = 0 } = {}) {
+function fakes({ serial = '', dbExit = 0, wlExit = 0, sectors = 121110528, wlThrows = null } = {}) {
   const calls = [], mounted = {};
   const f = {
     calls, mounted,
     rk: {
       mountBlob: async (name, blob) => { mounted[name] = blob; return { dir: '/m/' + name, path: '/m/' + name + '/' + name }; },
       umount: async ({ dir }) => { calls.push('umount ' + dir); },
-      run: async (args) => { calls.push(args.join(' ')); return { exitCode: args[0] === 'db' ? dbExit : args[0] === 'wl' ? wlExit : 0 }; },
+      run: async (args) => { calls.push(args.join(' '));
+        if (args[0] === 'wl' && wlThrows) throw new Error(wlThrows);
+        return { exitCode: args[0] === 'db' ? dbExit : args[0] === 'wl' ? wlExit : 0, lines: args[0] === 'rfi' ? ['Flash Info:', '\tFlash Size: 59136 MB', `\tFlash Size: ${sectors} Sectors`] : [] }; },
     },
     filters: [],
     usb: { requestDevice: async (o) => { calls.push('requestDevice'); f.filters.push(o.filters); return { serialNumber: serial, productId: o.filters[0].productId, productName: '' }; } },
@@ -151,14 +153,14 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
 {
   const f = fakes();
   await runFlash({ ...f, fetchBlob, board: tspi, target: tspi.targets.find((x) => x.id === 'uefi-keep') });
-  ok(f.calls.join(' | ') === 'requestDevice | db /m/loader.bin/loader.bin | reconnect | requestDevice | wl 64 /m/firmware.img/firmware.img | rd | umount /m/loader.bin | umount /m/firmware.img',
+  ok(f.calls.join(' | ') === 'requestDevice | db /m/loader.bin/loader.bin | reconnect | requestDevice | rfi | wl 64 /m/firmware.img/firmware.img | rd | umount /m/loader.bin | umount /m/firmware.img',
     'MaskROM: db, second device prompt, wl at the target sector, rd: ' + f.calls.join(' | '));
   ok(f.mounted['firmware.img'].size === (43648 - 64) * 512, 'MaskROM: only the firmware part is handed to wl');
 }
 {
   const f = fakes({ serial: 'abc' });
   await runFlash({ ...f, fetchBlob, board: rock, target: rock.targets[0] });
-  ok(f.calls.join(' | ').startsWith('requestDevice | wl 0 '), 'loader mode: no db, no second prompt');
+  ok(f.calls.join(' | ').startsWith('requestDevice | rfi | wl 0 '), 'loader mode: no db, no second prompt');
 }
 {
   const f = fakes({ dbExit: 1 });
@@ -190,8 +192,24 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
 }
 {
   const f = fakes({ wlExit: 2 });
-  await throws(() => runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }), /write it again/, 'wl failure is reported');
+  await throws(() => runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }), /as partly written/, 'wl failure is reported');
   ok(!f.calls.includes('rd'), 'wl failure: the board is not reset');
+  const g = fakes({ wlThrows: 'Worker crashed: Unable to claim interface' });
+  await throws(() => runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0] }), /crashed.*as partly written/, 'a tool that breaks off during the write is reported the same way');
+}
+// The size, before the first write.
+{
+  for (const [sectors, re] of [[65535, /does not fit.*33554432.*Nothing was written/], [0, /how large.*Nothing was written/]]) {
+    const f = fakes({ sectors });
+    await throws(() => runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] }), re, `a flash of ${sectors} sectors`);
+    ok(!f.calls.some((c) => c.startsWith('wl')), `a flash of ${sectors} sectors: nothing is written`);
+  }
+  const f = fakes({ sectors: 65536 });
+  await runFlash({ ...f, fetchBlob, board: cm5, target: cm5.targets[0] });
+  ok(f.calls.some((c) => c.startsWith('wl')), 'an image as large as the flash fits');
+  const sparse = new Uint8Array(4096), v = new DataView(sparse.buffer);
+  v.setUint32(0, 0xed26ff3a, true); v.setUint32(12, 4096, true); v.setUint32(16, 1e6, true);
+  ok((await writtenSize(new Blob([sparse]))).bytes === 4096e6 && (await writtenSize(new Blob([new Uint8Array(513)]))).bytes === 1024, 'the size on the storage: a sparse image unpacked, others in whole sectors');
 }
 {
   const f = fakes();
@@ -303,7 +321,7 @@ const versions = { channels: {
   const tArm = { ...t1, sha256: shaArm, size: imgArm.size };
   const h = fakes();
   await runFlash({ ...h, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : imgArm), board: m1, target: tArm });
-  ok(h.calls.join(' | ') === 'requestDevice | db /m/loader.bin/loader.bin | reconnect | requestDevice | wl 26624 /m/firmware-2.img/firmware-2.img | wl 64 /m/firmware.img/firmware.img | rd | umount /m/loader.bin | umount /m/firmware.img | umount /m/firmware-2.img',
+  ok(h.calls.join(' | ') === 'requestDevice | db /m/loader.bin/loader.bin | reconnect | requestDevice | rfi | wl 26624 /m/firmware-2.img/firmware-2.img | wl 64 /m/firmware.img/firmware.img | rd | umount /m/loader.bin | umount /m/firmware.img | umount /m/firmware-2.img',
     '1M write, FIT after the settings: two ranges, the settings skipped: ' + h.calls.join(' | '));
   ok(h.mounted['firmware.img'].size === (26368 - 64) * 512 && h.mounted['firmware-2.img'].size === (28023 - 26624) * 512 && await firstSector(h.mounted['firmware-2.img']) === 26624,
     '1M write, FIT after the settings: sectors 64 to 26367 and 26624 to 28022');
