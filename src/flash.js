@@ -13,11 +13,21 @@
 // Resolves when the board has been told to reset; throws with a message for
 // the user otherwise. Nothing is written before the checks in prepare(),
 // checkDownload() and, for a write that keeps the settings, checkSettingsSlot().
-// Such a write is one `wl`, or for a FIT with parts after the settings, one
-// `wl` per range, the settings left out.
+// The firmware of a UEFI image is written in the order of safe-order.js: the
+// idblock at sector 1088, then the one at sector 64, then the FIT, each with
+// its first sector taken away first and written last, the settings left out
+// when they are kept. An image without an idblock and a FIT where the target
+// says (U-Boot, a file from the computer) is one `wl`, or for a FIT with parts
+// after the settings, one `wl` per range.
 import { t, tr } from './i18n.js?v=WASM_HASH';
+import { planSafeOrder } from './safe-order.js?v=WASM_HASH';
 
 const SECTOR = 512;
+// Where the BootROM looks for the idblock first, and second; an idblock longer
+// than this gets no second place (the next thing on a board starts at 2048).
+const IDB_LBA = 64;
+const IDB_SECOND_LBA = 1088;
+const IDB_SECOND_MAX = 960;
 
 // The loader `rkdeveloptool db` sends in MaskROM mode, and the USB ID the
 // board shows in MaskROM and loader mode, are the board's (boards.js).
@@ -178,6 +188,95 @@ export async function checkSettingsSlot(blob, target, layout) {
   return [{ start: from, end: to, lba: target.lba + (from - target.slice[0]) / SECTOR }];
 }
 
+// The idblock at sector 64 of an image: its length in sectors, from the
+// "RKNS" header (up to four images, each with offset and size in sectors);
+// 0 when there is none.
+async function idblockSectors(blob) {
+  const h = new DataView(await blob.slice(IDB_LBA * SECTOR, (IDB_LBA + 4) * SECTOR).arrayBuffer());
+  if (h.byteLength < 4 * SECTOR || h.getUint32(0, true) !== 0x534e4b52) return 0;
+  let end = 4;
+  for (let i = 0, n = Math.min(h.getUint32(8, true) >>> 16, 4); i < n; i++) {
+    const so = h.getUint32(120 + i * 88, true);
+    end = Math.max(end, (so & 0xffff) + (so >>> 16));
+  }
+  return end;
+}
+
+// What a firmware write puts on the storage, for an image that is a whole
+// disk from sector 0 with an idblock at sector 64 and a FIT at the target's
+// sector; null for any other image, which is then written as one piece.
+//   regions   for planSafeOrder(): the idblock at 1088 (eMMC and SD, when it
+//             fits and the image has nothing else there), the idblock at 64,
+//             the FIT. `src` is the byte of the image file a region starts at.
+//             The board is not read here, so every sector counts as different.
+//   rest      [{ lba, sectors }] of the image outside the regions, written
+//             after them: for a whole image all of it (the partition table,
+//             the space between the parts), for a write that keeps the
+//             partitions only what is not zeros
+//   unit      sectors per write: 8 on SPI NOR, else 1
+// `tail` is what checkSettingsSlot() returned: parts of the FIT after the
+// settings, which are then kept inside the FIT region.
+export async function firmwareOrder(board, target, blob, tail = []) {
+  const fitLba = target.keepsSettings?.fitLba ?? target.fitLba;
+  const first = (target.slice ? target.slice[0] : 0) / SECTOR;
+  if (fitLba == null || target.lba !== first || blob.size % SECTOR) return null;
+  const unit = board.unit || 1;
+  const up = (n) => Math.ceil(n / unit) * unit;
+  const idb = up(await idblockSectors(blob));
+  const end = target.slice ? target.slice[1] / SECTOR : blob.size / SECTOR;
+  if (!idb || first > IDB_LBA || IDB_LBA + idb > fitLba || fitLba >= end || fitLba % unit) return null;
+  const magic = new DataView(await blob.slice(fitLba * SECTOR, fitLba * SECTOR + 4).arrayBuffer());
+  if (magic.byteLength < 4 || magic.getUint32(0) !== 0xd00dfeed) return null;
+
+  let fitEnd = end, keep = [];
+  if (target.slice && tail.length) {
+    fitEnd = Math.max(...tail.map((r) => r.end)) / SECTOR;
+    keep = [[end, Math.min(...tail.map((r) => r.start)) / SECTOR - end]];
+  } else if (!target.slice) {
+    let fit;
+    try { fit = await fitImages(blob, fitLba); } catch { return null; }
+    const last = Math.max(fit.headerEnd, ...Object.values(fit.images).map((im) => im.at + im.size));
+    fitEnd = up(Math.ceil(last / SECTOR));
+    if (fitEnd > end) return null;
+  }
+
+  const bytes = async (lba, sectors) => new Uint8Array(await blob.slice(lba * SECTOR, (lba + sectors) * SECTOR).arrayBuffer());
+  const regions = [];
+  const region = (name, lba, sectors, src, extra = {}) => regions.push({ name, lba, sectors, src, differ: [[0, sectors]], markOnMedium: 'other', ...extra });
+  if (board.secondIdblock !== false && idb <= IDB_SECOND_MAX && IDB_SECOND_LBA + idb <= fitLba) {
+    // The image's own bytes at the second place: nothing, or the idblock again.
+    const there = await bytes(IDB_SECOND_LBA, idb), own = await bytes(IDB_LBA, idb);
+    if (there.every((b, i) => b === 0) || there.every((b, i) => b === own[i])) {
+      region(`idblock at ${IDB_SECOND_LBA}`, IDB_SECOND_LBA, idb, IDB_LBA * SECTOR);
+    }
+  }
+  region(`idblock at ${IDB_LBA}`, IDB_LBA, idb, IDB_LBA * SECTOR);
+  region('FIT', fitLba, fitEnd - fitLba, fitLba * SECTOR, keep.length ? { keep } : {});
+
+  // Everything else between `first` and `end`.
+  const rest = [];
+  const taken = regions.map((r) => [r.lba, r.lba + r.sectors]).sort((a, b) => a[0] - b[0]);
+  let at = first;
+  for (const [a, b] of [...taken, [end, end]]) {
+    if (a > at) rest.push({ lba: at, sectors: Math.min(a, end) - at });
+    at = Math.max(at, b);
+  }
+  if (!target.slice) return { unit, regions, rest: rest.filter((r) => r.sectors > 0) };
+  // A write that keeps the partitions: no filler, only sectors that hold something.
+  const used = [];
+  for (const r of rest) {
+    if (r.sectors <= 0) continue;
+    const data = await bytes(r.lba, r.sectors);
+    let run = null;
+    for (let u = 0; u * unit < r.sectors; u++) {
+      const zero = data.subarray(u * unit * SECTOR, (u + 1) * unit * SECTOR).every((b) => b === 0);
+      if (!zero && !run) used.push(run = { lba: r.lba + u * unit, sectors: 0 });
+      if (zero) run = null; else run.sectors += Math.min(unit, r.sectors - u * unit);
+    }
+  }
+  return { unit, regions, rest: used };
+}
+
 // The downloaded image is the one firmware.json describes: its size and
 // SHA-256. A page and an image from two different deploys, or a damaged
 // download, are refused before the board is touched.
@@ -237,10 +336,15 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     ui.log(`Loader: ${(loaderBlob.size / 1024).toFixed(0)} KiB`);
     ui.log(`Image: ${(fwBlob.size / 1048576).toFixed(1)} MiB` + (target.slice ? `, writing ${(writing / 1048576).toFixed(1)} MiB of it` : ''));
 
+    // The firmware in the safe order, or null: the image as one piece.
+    const order = await firmwareOrder(board, target, fwBlob, tail);
+
     loaderMount = await rk.mountBlob('loader.bin', loaderBlob);
-    fwMount = await rk.mountBlob('firmware.img', part);
-    for (const [i, r] of tail.entries()) {
-      tailMounts.push({ lba: r.lba, mount: await rk.mountBlob(`firmware-${i + 2}.img`, fwBlob.slice(r.start, r.end)) });
+    if (!order) {
+      fwMount = await rk.mountBlob('firmware.img', part);
+      for (const [i, r] of tail.entries()) {
+        tailMounts.push({ lba: r.lba, mount: await rk.mountBlob(`firmware-${i + 2}.img`, fwBlob.slice(r.start, r.end)) });
+      }
     }
 
     if (maskrom) {
@@ -260,10 +364,37 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     }
 
     ui.status(t('status.writing', { storage: tr(board.storage) }));
+    if (order) {
+      // One `wl` per step. A step is on the storage when its `wl` has
+      // returned; the next region is only started then.
+      const steps = [...planSafeOrder(order), ...order.rest.map((r) => ({ do: 'write', lba: r.lba, sectors: r.sectors, region: 'rest', src: r.lba * SECTOR }))];
+      const total = steps.reduce((n, s) => n + (s.sectors || 0), 0);
+      let done = 0, n = 0;
+      for (const step of steps) {
+        if (step.do === 'flush') {
+          ui.log(`${step.region}: written`, 'dim');
+          continue;
+        }
+        const r = order.regions.find((x) => x.name === step.region);
+        const from = step.src ?? r.src + (step.lba - r.lba) * SECTOR;
+        const data = step.do === 'zero' ? new Blob([new Uint8Array(step.sectors * SECTOR)]) : fwBlob.slice(from, from + step.sectors * SECTOR);
+        const mount = await rk.mountBlob(`part-${++n}.img`, data);
+        try {
+          ui.span?.(100 * done / total, 100 * (done + step.sectors) / total);
+          ui.log(`\n$ rkdeveloptool wl ${step.lba} ${mount.path.split('/').pop()}   (${step.region}${step.do === 'zero' ? ': first sector off' : ''}, ${step.sectors} sectors)`);
+          const wl = await rk.run(['wl', String(step.lba), mount.path]);
+          if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+        } finally {
+          await rk.umount(mount).catch(() => {});
+        }
+        done += step.sectors;
+      }
+      ui.span?.(0, 100);
+    }
     // The parts after the settings first: the FIT header that points at
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
-    for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
+    for (const { lba, mount } of order ? [] : [...tailMounts, { lba: target.lba, mount: fwMount }]) {
       ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
       if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));

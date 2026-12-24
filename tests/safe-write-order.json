@@ -1,0 +1,704 @@
+{
+ "format": "safe-write-order/1",
+ "note": "Provisional: made in edk2-webflash from the description of the format. The shared file replaces it; then tests/test_order.py gets its SHA-256.",
+ "cases": [
+  {
+   "name": "one region, every sector differs",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "idblock at 64",
+      "lba": 64,
+      "sectors": 404,
+      "differ": [
+       [
+        0,
+        404
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 65,
+     "sectors": 403,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 64"
+    }
+   ]
+  },
+  {
+   "name": "nothing differs: the region is not touched, not even its mark",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "idblock at 64",
+      "lba": 64,
+      "sectors": 404,
+      "differ": [],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": []
+  },
+  {
+   "name": "the first sector holds zeros already: no mark to take away",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT A",
+      "lba": 16384,
+      "sectors": 27264,
+      "differ": [
+       [
+        0,
+        27264
+       ]
+      ],
+      "markOnMedium": "zero"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "write",
+     "lba": 16385,
+     "sectors": 27263,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  },
+  {
+   "name": "two runs differ, the first sector does not: it still goes off first and comes back last",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT A",
+      "lba": 16384,
+      "sectors": 27264,
+      "differ": [
+       [
+        8,
+        24
+       ],
+       [
+        640,
+        4036
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16392,
+     "sectors": 24,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 17024,
+     "sectors": 4036,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  },
+  {
+   "name": "only the first sector differs",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "idblock at 1088",
+      "lba": 1088,
+      "sectors": 404,
+      "differ": [
+       [
+        0,
+        1
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 1088,
+     "sectors": 1,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "write",
+     "lba": 1088,
+     "sectors": 1,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 1088"
+    }
+   ]
+  },
+  {
+   "name": "settings inside the region are never written",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT A",
+      "lba": 20480,
+      "sectors": 6144,
+      "differ": [
+       [
+        0,
+        6144
+       ]
+      ],
+      "markOnMedium": "other",
+      "keep": [
+       [
+        26368,
+        256
+       ]
+      ]
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 20480,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 20481,
+     "sectors": 5887,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 20480,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  },
+  {
+   "name": "only kept sectors differ: nothing is written",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT A",
+      "lba": 20480,
+      "sectors": 6144,
+      "differ": [
+       [
+        5888,
+        256
+       ]
+      ],
+      "markOnMedium": "other",
+      "keep": [
+       [
+        26368,
+        256
+       ]
+      ]
+     }
+    ]
+   },
+   "steps": []
+  },
+  {
+   "name": "SPI NOR, 4 KiB blocks: one differing sector takes its block",
+   "input": {
+    "unit": 8,
+    "regions": [
+     {
+      "name": "idblock at 64",
+      "lba": 64,
+      "sectors": 448,
+      "differ": [
+       [
+        0,
+        3
+       ],
+       [
+        21,
+        1
+       ],
+       [
+        440,
+        8
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "FIT A",
+      "lba": 768,
+      "sectors": 27264,
+      "differ": [
+       [
+        9,
+        1
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 64,
+     "sectors": 8,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 80,
+     "sectors": 8,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 504,
+     "sectors": 8,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 64,
+     "sectors": 8,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 64"
+    },
+    {
+     "do": "zero",
+     "lba": 768,
+     "sectors": 8,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 776,
+     "sectors": 8,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 768,
+     "sectors": 8,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  },
+  {
+   "name": "a stale FIT B is cleared last: its first sector to zeros",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT A",
+      "lba": 16384,
+      "sectors": 27264,
+      "differ": [
+       [
+        0,
+        8
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "FIT B",
+      "lba": 12288,
+      "sectors": 8,
+      "clear": true,
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16385,
+     "sectors": 7,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    },
+    {
+     "do": "zero",
+     "lba": 12288,
+     "sectors": 1,
+     "region": "FIT B"
+    },
+    {
+     "do": "flush",
+     "region": "FIT B"
+    }
+   ]
+  },
+  {
+   "name": "a FIT B place that is empty already is left alone",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT B",
+      "lba": 12288,
+      "sectors": 8,
+      "clear": true,
+      "markOnMedium": "zero"
+     }
+    ]
+   },
+   "steps": []
+  },
+  {
+   "name": "the whole order: FIT B, idblock at 1088, idblock at 64, FIT A",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "FIT B",
+      "lba": 12288,
+      "sectors": 8,
+      "differ": [
+       [
+        0,
+        8
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "idblock at 1088",
+      "lba": 1088,
+      "sectors": 404,
+      "differ": [
+       [
+        0,
+        404
+       ]
+      ],
+      "markOnMedium": "zero"
+     },
+     {
+      "name": "idblock at 64",
+      "lba": 64,
+      "sectors": 404,
+      "differ": [
+       [
+        0,
+        404
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "FIT A",
+      "lba": 16384,
+      "sectors": 27264,
+      "differ": [
+       [
+        0,
+        8
+       ],
+       [
+        640,
+        4027
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 12288,
+     "sectors": 1,
+     "region": "FIT B"
+    },
+    {
+     "do": "write",
+     "lba": 12289,
+     "sectors": 7,
+     "region": "FIT B"
+    },
+    {
+     "do": "write",
+     "lba": 12288,
+     "sectors": 1,
+     "region": "FIT B"
+    },
+    {
+     "do": "flush",
+     "region": "FIT B"
+    },
+    {
+     "do": "write",
+     "lba": 1089,
+     "sectors": 403,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "write",
+     "lba": 1088,
+     "sectors": 1,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "zero",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 65,
+     "sectors": 403,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 64"
+    },
+    {
+     "do": "zero",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16385,
+     "sectors": 7,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 17024,
+     "sectors": 4027,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 16384,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  },
+  {
+   "name": "the medium cannot be read: every sector counts as different",
+   "input": {
+    "unit": 1,
+    "regions": [
+     {
+      "name": "idblock at 1088",
+      "lba": 1088,
+      "sectors": 416,
+      "differ": [
+       [
+        0,
+        416
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "idblock at 64",
+      "lba": 64,
+      "sectors": 416,
+      "differ": [
+       [
+        0,
+        416
+       ]
+      ],
+      "markOnMedium": "other"
+     },
+     {
+      "name": "FIT A",
+      "lba": 2048,
+      "sectors": 11597,
+      "differ": [
+       [
+        0,
+        11597
+       ]
+      ],
+      "markOnMedium": "other"
+     }
+    ]
+   },
+   "steps": [
+    {
+     "do": "zero",
+     "lba": 1088,
+     "sectors": 1,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "write",
+     "lba": 1089,
+     "sectors": 415,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "write",
+     "lba": 1088,
+     "sectors": 1,
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 1088"
+    },
+    {
+     "do": "zero",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 65,
+     "sectors": 415,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "write",
+     "lba": 64,
+     "sectors": 1,
+     "region": "idblock at 64"
+    },
+    {
+     "do": "flush",
+     "region": "idblock at 64"
+    },
+    {
+     "do": "zero",
+     "lba": 2048,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 2049,
+     "sectors": 11596,
+     "region": "FIT A"
+    },
+    {
+     "do": "write",
+     "lba": 2048,
+     "sectors": 1,
+     "region": "FIT A"
+    },
+    {
+     "do": "flush",
+     "region": "FIT A"
+    }
+   ]
+  }
+ ]
+}

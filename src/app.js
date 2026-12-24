@@ -335,12 +335,15 @@ function setLogOpen(open) {
 $('log-toggle').addEventListener('click', () => setLogOpen($('log-content').hidden));
 
 const ANSI = /\x1b\[[\d;]*[A-Za-z]/g;
+// A firmware write is several `wl`, each of which counts from 0 to 100:
+// flash.js says which part of the bar the running one covers.
+let span = [0, 100];
 function onStdout(text) {
   text = text.replace(ANSI, '');
   if (!text.trim()) return;
   log(text);
   const m = text.match(/\((\d+)%\)/);
-  if (m) setProgress(+m[1]);
+  if (m) setProgress(Math.round(span[0] + (span[1] - span[0]) * m[1] / 100));
 }
 
 // Writing through MaskROM is off on Windows (flash.js runFlash refuses it too).
@@ -396,7 +399,7 @@ async function start() {
         }
       },
       board, target,
-      ui: { status: (t) => setProgress(null, t), log, progress: (p) => setProgress(p), reconnect },
+      ui: { status: (t) => setProgress(null, t), log, progress: (p) => setProgress(p), span: (a, b) => { span = [a, b]; }, reconnect },
     });
     setProgress(100, t('run.written'));
     $('run-alert').innerHTML = alertHtml('success', t('run.written'), `<p>${esc(tr(target.done))}</p>`);

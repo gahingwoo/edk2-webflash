@@ -84,10 +84,15 @@ export const BOARDS = [
     soc: 'RK3576', ...RK3576,
     storage: SPI,
     storageBytes: 16 * MIB,
+    // The flash is written in 4 KiB blocks, and the second place the BootROM
+    // looks for an idblock (sector 1088) lies inside the FIT, which starts at
+    // 0x60000: flash.js writes the firmware in that order.
+    unit: 8,
+    secondIdblock: false,
     maskrom: ROCK4D_STEPS,
     targets: [
       {
-        id: 'uefi', label: L('UEFI firmware', 'UEFI 固件'), image: 'rock4d', file: 'rock4d-spi-edk2.img', lba: 0,
+        id: 'uefi', label: L('UEFI firmware', 'UEFI 固件'), image: 'rock4d', file: 'rock4d-spi-edk2.img', lba: 0, fitLba: 768,
         note: L('The edk2-rk3576 image for the SPI NOR flash. Linux and Windows 11 both start from it; Windows needs release 0.5.0 or later.',
           '用于 SPI NOR 闪存的 edk2-rk3576 镜像。Linux 和 Windows 11 都能从它启动；Windows 需要 0.5.0 或更新的正式版。'),
         erases: L('The whole SPI NOR flash is rewritten. Disks are not touched.', '整个 SPI NOR 闪存会被重写。不会改动磁盘。'),
@@ -109,7 +114,7 @@ export const BOARDS = [
     maskrom: BUTTON_STEPS,
     targets: [
       {
-        id: 'uefi', label: UEFI_WHOLE, image: 'cm5io', file: 'cm5io-emmc-edk2.img', lba: 0,
+        id: 'uefi', label: UEFI_WHOLE, image: 'cm5io', file: 'cm5io-emmc-edk2.img', lba: 0, fitLba: FIT_LBA,
         note: L('For an empty eMMC, or one you want to start again.', '用于空的 eMMC，或想从头开始的 eMMC。'),
         erases: L('The partition table and the first 32 MiB of the eMMC are replaced. A system installed on the eMMC is lost.',
           'eMMC 的分区表和前 32 MiB 会被替换。装在 eMMC 上的系统会丢失。'),
@@ -150,7 +155,7 @@ export const BOARDS = [
     },
     targets: [
       {
-        id: 'uefi', label: UEFI_WHOLE, image: 'tspi3m', file: 'tspi3m-emmc-edk2.img', lba: 0,
+        id: 'uefi', label: UEFI_WHOLE, image: 'tspi3m', file: 'tspi3m-emmc-edk2.img', lba: 0, fitLba: FIT_LBA,
         note: L('For the first installation. This is the layout Windows is installed on.', '用于首次安装。Windows 就安装在这种布局上。'),
         erases: L('The partition table and the first 32 MiB of the eMMC are replaced. A system installed on the eMMC is lost, including the stock one.',
           'eMMC 的分区表和前 32 MiB 会被替换。装在 eMMC 上的系统会丢失，包括出厂系统。'),
@@ -182,7 +187,7 @@ export const BOARDS = [
       '已经运行此固件的开发板不需要短接焊盘：在启动管理器中选择“Reset to MaskROM”。如果 MaskROM 等待太久、加载程序发送失败，请断电后重新进入 MaskROM。'),
     targets: [
       {
-        id: 'uefi', label: UEFI_WHOLE, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img', lba: 0,
+        id: 'uefi', label: UEFI_WHOLE, image: 'tspi1m', file: 'tspi1m-emmc-edk2.img', lba: 0, fitLba: TSPI1M_KEEP.fitLba,
         note: L('For the first installation, or an eMMC you want to start again.', '用于首次安装，或想从头开始的 eMMC。'),
         erases: L('The partition table and the first 16 MiB of the eMMC are replaced. A system installed on the eMMC is lost, including the stock one.',
           'eMMC 的分区表和前 16 MiB 会被替换。装在 eMMC 上的系统会丢失，包括出厂系统。'),

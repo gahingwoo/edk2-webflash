@@ -113,6 +113,7 @@ src/app.js            the wizard and what it shows (main thread)
 src/boards.js         boards, their choices, sectors and wording
 src/i18n.js           English and Chinese wording, and the language choice
 src/flash.js          the write sequence, with everything it touches passed in
+src/safe-order.js     the order of the firmware writes: sectors in, steps out
 src/proxy.js          Promise-based Worker RPC wrapper
 src/worker.js         Dedicated Worker: WASM host, WORKERFS mount manager
 src/theme.js          light or dark from localStorage.theme, else the system
@@ -122,6 +123,8 @@ scripts/bundle-firmware.py   downloads the UEFI images at deploy time
 tests/flash.test.html browser tests of src/flash.js against fakes
 tests/browser.py      runs those tests in headless Chrome (CI), or takes a screenshot
 tests/test_bundle.py  tests of the bundler's channel choice
+tests/safe-write-order.json   the write order as vectors, shared with the other writers
+tests/test_order.py   the vectors against the description, and that the copy is unchanged
 dist/                 CI-built artefacts (not in tree)
   rkdeveloptool.js    Emscripten glue
   rkdeveloptool.wasm
@@ -151,6 +154,24 @@ The write sequence (MaskROM path):
 6. rkdeveloptool wl <sector>: stream the image to the SPI NOR or the eMMC
 7. rkdeveloptool rd: reset
 ```
+
+Step 6 is several `wl` for a UEFI image, so that a power cut leaves as much as
+possible able to start (`src/safe-order.js`):
+
+```
+idblock at sector 1088   eMMC only, when it is at most 960 sectors
+idblock at sector 64
+FIT                      without the saved settings when they are kept
+the rest of the image    whole image: partition table and the space between;
+                         keep the partitions: only what is not zeros
+```
+
+Each of the first three goes in as: its first sector as zeros, everything
+else, its first sector last. Without its first sector an idblock or a FIT is
+not one, so a half-written one is never started, and the BootROM takes the
+idblock at 1088 while the one at 64 is being written. A step is on the storage
+when its `wl` has returned; the page does not read the board back. U-Boot
+images and a file from the computer are written as one piece, as before.
 
 **Threading model:** rkdeveloptool is compiled with ASYNCIFY (no pthreads).
 The WASM module runs in a Dedicated Worker for WORKERFS access.

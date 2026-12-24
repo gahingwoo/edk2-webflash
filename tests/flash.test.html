@@ -7,7 +7,8 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied, firmwareOrder } from '../src/flash.js?v=WASM_HASH';
+import { planSafeOrder } from '../src/safe-order.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -335,6 +336,85 @@ const versions = { channels: {
     /optee 与 UEFI 设置（扇区 26368 到 26623）重叠/, 'Chinese: a FIT on the settings');
   setLang('en', false);
   ok(tr(tspi.targets[1].label) === 'UEFI firmware, keep the partitions', 'back to English');
+}
+
+// The write order: the vectors every writer is tested against (tests/safe-write-order.json).
+{
+  const vectors = await (await fetch('./safe-write-order.json')).json();
+  ok(vectors.format === 'safe-write-order/1' && vectors.cases.length >= 8, `write order: ${vectors.cases.length} vectors of ${vectors.format}`);
+  for (const c of vectors.cases) {
+    const got = JSON.stringify(planSafeOrder(c.input)), want = JSON.stringify(c.steps);
+    ok(got === want, `write order: ${c.name}` + (got === want ? '' : `: got ${got}, want ${want}`));
+  }
+}
+// An image with an idblock ("RKNS", `sectors` long) at sector 64, as the releases have it.
+async function withIdblock(blob, sectors = 32, copyAt = null) {
+  const buf = new Uint8Array(await blob.arrayBuffer()), v = new DataView(buf.buffer);
+  buf.fill(0, 64 * 512, 16384 * 512);
+  v.setUint32(64 * 512, 0x534e4b52, true); v.setUint32(64 * 512 + 8, (2 << 16) | 384, true);
+  v.setUint32(64 * 512 + 120, (8 << 16) | 4, true); v.setUint32(64 * 512 + 208, ((sectors - 12) << 16) | 12, true);
+  for (let s = 65; s < 64 + sectors; s++) v.setUint32(s * 512, s, true);
+  if (copyAt) buf.copyWithin(copyAt * 512, 64 * 512, (64 + sectors) * 512);
+  return new Blob([buf]);
+}
+const rk32 = await withIdblock(img32);
+const wls = (f) => f.calls.filter((c) => c.startsWith('wl ')).map((c) => +c.split(' ')[1]);
+const blobOf = (f, call) => f.mounted[call.split('/').pop()];
+{
+  // Keep the partitions on the TaishanPi 3M: idblock at 1088, idblock at 64, FIT; first sector of each last.
+  const img = rk32, f = fakes(), keep = tspi.targets.find((x) => x.id === 'uefi-keep');
+  await runFlash({ ...f, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : img), board: tspi, target: keep });
+  ok(wls(f).join(' ') === '1088 1089 1088 64 65 64 16384 16385 16384', 'safe order, keep: second idblock, first idblock, FIT, each with its first sector last: ' + wls(f).join(' '));
+  const w = f.calls.filter((c) => c.startsWith('wl '));
+  const size = (i) => blobOf(f, w[i]).size / 512, head = async (i) => new Uint8Array(await blobOf(f, w[i]).slice(0, 4).arrayBuffer()).join(',');
+  ok(size(0) === 1 && await head(0) === '0,0,0,0' && size(1) === 31 && size(2) === 1 && await head(2) === '82,75,78,83', 'safe order: the mark goes off as zeros and comes back as RKNS');
+  ok(size(6) === 1 && await head(6) === '0,0,0,0' && size(7) === 43648 - 16385 && size(8) === 1 && await head(8) === '208,13,254,237', 'safe order: the FIT stops before the settings and gets d00dfeed last');
+  ok(await firstSector(blobOf(f, w[7])) === 16385 && await firstSector(blobOf(f, w[1])) === 65, 'safe order: every part comes from its own place in the image (the second idblock from sector 64 on)');
+  ok(f.calls.indexOf('rd') > f.calls.indexOf(w[8]) && f.calls.filter((c) => c.startsWith('umount')).length === 10, 'safe order: reset after the last write, every part unmounted');
+  ok(!wls(f).some((l) => (l > 64 + 32 && l < 1088) || (l > 1088 + 32 && l < 16384)), 'safe order, keep: the zeros between the parts are not written');
+}
+{
+  // The whole image: the same order, then the partition table and the space between.
+  const img = rk32, f = fakes();
+  await runFlash({ ...f, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : img), board: cm5, target: cm5.targets[0] });
+  ok(wls(f).join(' ') === '1088 1089 1088 64 65 64 16384 16385 16384 0 96 1120 43648', 'safe order, whole image: firmware first, then everything else: ' + wls(f).join(' '));
+  const sectors = f.calls.filter((c) => c.startsWith('wl ')).reduce((n, c) => n + blobOf(f, c).size / 512, 0);
+  ok(sectors === 65536 + 3, `safe order, whole image: every sector of the 32 MiB once, and the three marks (${sectors} sectors)`);
+}
+{
+  // An image that carries the idblock at 1088 itself is written the same way; one with something else there keeps it.
+  const twice = await withIdblock(img32, 32, 1088), keep = tspi.targets.find((x) => x.id === 'uefi-keep');
+  const o = await firmwareOrder(tspi, keep, twice, []);
+  ok(o.regions.map((r) => r.lba).join(' ') === '1088 64 16384' && o.rest.length === 0, 'safe order: an image with the idblock twice has nothing left over');
+  const buf = new Uint8Array(await rk32.arrayBuffer()); buf[1090 * 512] = 7;
+  const other = await firmwareOrder(tspi, keep, new Blob([buf]), []);
+  ok(other.regions.map((r) => r.lba).join(' ') === '64 16384' && other.rest.length === 1 && other.rest[0].lba === 1090 && other.rest[0].sectors === 1,
+    'safe order: something else at sector 1088 in the image is written as it is, and there is no second idblock');
+  const long = await firmwareOrder(tspi, keep, await withIdblock(img32, 961), []);
+  ok(long.regions.map((r) => r.lba).join(' ') === '64 16384', 'safe order: an idblock longer than 960 sectors gets no second place');
+  ok(await firmwareOrder(tspi, keep, img32, []) === null && await firmwareOrder(cm5, cm5.targets.find((x) => x.id === 'uboot'), rk32, []) === null,
+    'safe order: an image without an idblock, and a target without a FIT sector, are written as one piece');
+}
+{
+  // TaishanPi 1M, a FIT with parts after the settings: they are written inside the FIT region, the settings never.
+  const m1 = boardById('tspi1m'), keep = m1.targets.find((x) => x.id === 'uefi-keep');
+  const img = await withIdblock(await tspi1mImage(UBOOT_FIT)), f = fakes();
+  const tail = await checkSettingsSlot(img, keep, keep.keepsSettings);
+  await runFlash({ ...f, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : img), board: m1, target: keep });
+  // The test image is not empty between sector 16384 and the FIT: that is written as it is, after the firmware.
+  ok(tail.length === 1 && wls(f).join(' ') === `1088 1089 1088 64 65 64 20480 20481 ${tail[0].lba} 20480 16384`, '1M safe order: the part after the settings before the first sector of the FIT: ' + wls(f).join(' '));
+  const spans = f.calls.filter((c) => c.startsWith('wl ')).map((c) => [+c.split(' ')[1], blobOf(f, c).size / 512]);
+  ok(spans.every(([lba, n]) => lba + n <= 26368 || lba >= 26624), '1M safe order: no write touches the settings (sectors 26368 to 26623)');
+}
+{
+  // ROCK 4D: 4 KiB blocks, one idblock place.
+  const buf = new Uint8Array(await (await withIdblock(img16, 30)).arrayBuffer());
+  buf.set(fit(0x100000), 768 * 512);
+  const f = fakes();
+  await runFlash({ ...f, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : new Blob([buf])), board: rock, target: rock.targets[0] });
+  const w = f.calls.filter((c) => c.startsWith('wl '));
+  ok(wls(f).slice(0, 6).join(' ') === '64 72 64 768 776 768' && !wls(f).includes(1088), 'safe order, SPI NOR: no second idblock, first block of each last: ' + wls(f).join(' '));
+  ok(blobOf(f, w[0]).size === 4096 && blobOf(f, w[1]).size === 24 * 512 && blobOf(f, w[2]).size === 4096, 'safe order, SPI NOR: whole 4 KiB blocks, the idblock rounded up to 32 sectors');
 }
 
 out.textContent += `\n${passed} passed, ${failed} failed\n`;
