@@ -6,9 +6,9 @@
 // tests/safe-write-order.json, format "safe-write-order/1".
 //
 //   unit      sectors per write: 1 on eMMC and SD, 8 on SPI NOR (a 4 KiB block)
-//   regions   in the order they are written: FIT B if the image has one, the
-//             idblock at sector 1088, the idblock at sector 64, FIT A, then a
-//             stale FIT B to clear. Each:
+//   regions   in the order they are written: FIT B (its body, then its
+//             header) if the image has one, the idblock at sector 1088, the
+//             idblock at sector 64, FIT A, then a stale FIT B to clear. Each:
 //               name, lba, sectors
 //               differ        [[first sector in the region, count], ...]: what
 //                             differs from the medium; everything when the

@@ -251,7 +251,7 @@ export async function firmwareOrder(board, target, blob, tail = []) {
     }
   }
   region(`idblock at ${IDB_LBA}`, IDB_LBA, idb, IDB_LBA * SECTOR);
-  region('FIT', fitLba, fitEnd - fitLba, fitLba * SECTOR, keep.length ? { keep } : {});
+  region('FIT A', fitLba, fitEnd - fitLba, fitLba * SECTOR, keep.length ? { keep } : {});
 
   // Everything else between `first` and `end`.
   const rest = [];

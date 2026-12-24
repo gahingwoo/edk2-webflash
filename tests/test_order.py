@@ -5,8 +5,6 @@ writer shares, tests/safe-write-order.json.
 
 The file is a copy: Maskrom Studio, the update from the running system and
 this page are tested against the same bytes, so its SHA-256 is fixed here.
-(While the file says "provisional" in its note it was made here from the
-description; the shared one replaces it, and SHA256 below with it.)
 The planner below is the description of the format again, in Python; the
 JavaScript one is run against the same cases in tests/flash.test.html."""
 import hashlib
@@ -16,7 +14,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VECTORS = os.path.join(HERE, 'safe-write-order.json')
-SHA256 = 'dcba7a22f16ef9de43ffcbcecfc250af8371060a93c3d703618dca7473c5d282'
+SHA256 = '2795a66e3e08625da523f569c8f8e91858ecc0f8757f543ce0da5b38ca2e4a37'
 
 
 def plan(unit, regions):
@@ -68,10 +66,15 @@ class Order(unittest.TestCase):
         with open(VECTORS) as f:
             v = json.load(f)
         self.assertEqual(v['format'], 'safe-write-order/1')
-        self.assertGreaterEqual(len(v['cases']), 8)
+        self.assertGreaterEqual(len(v['cases']), 14)
+        # the cases a writer is most likely to leave out are there, and write something
+        regions = [r for c in v['cases'] if c['steps'] for r in c['regions']]
+        self.assertTrue(any(r.get('clear') for r in regions), 'no case clears a stale FIT B')
+        self.assertTrue({'FIT B body', 'FIT B header'} <= {r['name'] for r in regions}, 'no case writes a FIT B')
+        self.assertTrue(any(c['unit'] == 8 for c in v['cases']), 'no SPI NOR case')
         for c in v['cases']:
             with self.subTest(c['name']):
-                self.assertEqual(plan(c['input'].get('unit', 1), c['input']['regions']), c['steps'])
+                self.assertEqual(plan(c['unit'], c['regions']), c['steps'])
 
     def test_what_the_order_promises(self):
         """In every case: a region's first unit is written after everything else of it, a
@@ -79,8 +82,8 @@ class Order(unittest.TestCase):
         with open(VECTORS) as f:
             v = json.load(f)
         for c in v['cases']:
-            unit = c['input'].get('unit', 1)
-            for r in c['input']['regions']:
+            unit = c['unit']
+            for r in c['regions']:
                 mine = [s for s in c['steps'] if s['region'] == r['name']]
                 if not mine:
                     continue

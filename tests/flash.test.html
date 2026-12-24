@@ -341,11 +341,20 @@ const versions = { channels: {
 // The write order: the vectors every writer is tested against (tests/safe-write-order.json).
 {
   const vectors = await (await fetch('./safe-write-order.json')).json();
-  ok(vectors.format === 'safe-write-order/1' && vectors.cases.length >= 8, `write order: ${vectors.cases.length} vectors of ${vectors.format}`);
+  ok(vectors.format === 'safe-write-order/1' && vectors.cases.length >= 14, `write order: ${vectors.cases.length} vectors of ${vectors.format}`);
   for (const c of vectors.cases) {
-    const got = JSON.stringify(planSafeOrder(c.input)), want = JSON.stringify(c.steps);
+    const got = JSON.stringify(planSafeOrder({ unit: c.unit, regions: c.regions })), want = JSON.stringify(c.steps);
     ok(got === want, `write order: ${c.name}` + (got === want ? '' : `: got ${got}, want ${want}`));
   }
+  // The cases a writer is most likely to leave out are among them.
+  const written = vectors.cases.filter((c) => c.steps.length);
+  const stale = written.find((c) => c.regions.some((r) => r.clear)), b = written.find((c) => c.regions.some((r) => r.name === 'FIT B body'));
+  ok(stale && JSON.stringify(planSafeOrder(stale).slice(-2)) === JSON.stringify([{ do: 'zero', lba: 12288, sectors: 1, region: 'stale FIT B' }, { do: 'flush', region: 'stale FIT B' }]),
+    'write order: a stale FIT B is cleared last, its first sector only');
+  const bSteps = b ? planSafeOrder(b).filter((s) => s.do !== 'flush') : [];
+  ok(b && bSteps[0].region === 'FIT B body' && bSteps.findIndex((s) => s.region === 'FIT B header') > bSteps.findLastIndex((s) => s.region === 'FIT B body')
+    && bSteps.findIndex((s) => s.region === 'FIT A') > bSteps.findLastIndex((s) => s.region === 'FIT B header'),
+    'write order: FIT B goes in body first, then its header, and FIT A only after both');
 }
 // An image with an idblock ("RKNS", `sectors` long) at sector 64, as the releases have it.
 async function withIdblock(blob, sectors = 32, copyAt = null) {
