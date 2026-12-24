@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The order in which firmware is written, so that a power cut at any sector
 // leaves a board that can still be recovered without guessing what is there.
 // Pure: sectors in, steps out. Every writer (this page, Maskrom Studio, the

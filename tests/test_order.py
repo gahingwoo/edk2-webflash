@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """The write order of firmware (src/safe-order.js) against the vectors every
 writer shares, tests/safe-write-order.json.
 
