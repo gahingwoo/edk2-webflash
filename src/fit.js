@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The header of a FIT (flattened image tree) of U-Boot's mkimage.
 import { t } from './i18n.js?v=WASM_HASH';
 

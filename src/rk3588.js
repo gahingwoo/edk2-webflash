@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The UEFI firmware of edk2-rk3588 on an eMMC, checked in the image before the
 // board is touched and on the board before a write that keeps its partition
 // table. The rules are Maskrom Studio's (its src/woa/rk3588-uefi.ts).
