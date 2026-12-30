@@ -1,7 +1,7 @@
 // The write sequence, apart from the page: everything it touches is passed in,
 // so tests/flash.test.html can run it against fakes.
 //
-//   rk          the worker proxy from proxy.js: mountBlob, umount, run
+//   rk          the worker proxy from proxy.js: mountBlob, umount, run, readLba
 //   usb         navigator.usb
 //   fetchBlob   (url) => Promise<Blob>
 //   board       an entry of BOARDS
@@ -9,13 +9,21 @@
 //   ui          { status(text), log(text, kind), progress(percent),
 //                 reconnect() => Promise that settles once the user has
 //                 picked the device again from a click }
+//   wait        (ms) => Promise, between two tries of a read
 //
 // Resolves when the board has been told to reset; throws with a message for
 // the user otherwise. Nothing is written before the checks in prepare(),
 // checkDownload() and, for a write that keeps the settings, checkSettingsSlot().
 // Such a write is one `wl`, or for a FIT with parts after the settings, one
 // `wl` per range, the settings left out.
+//
+// A board with `layout: 'rk3588'` has its image checked by rk3588.js instead.
+// Its eMMC is read as well: before a write that keeps the partition table, to
+// see that the table is this firmware's, and after every UEFI write, to compare
+// what was written.
 import { t, tr } from './i18n.js?v=WASM_HASH';
+import { parseFit, nothing } from './fit.js?v=WASM_HASH';
+import { checkRk3588Image, checkRk3588Board } from './rk3588.js?v=WASM_HASH';
 
 const SECTOR = 512;
 
@@ -41,7 +49,8 @@ export function accessDenied(err) {
 export function prepare(board, target, blob) {
   let part = blob;
   if (target.slice) {
-    const [start, end] = target.slice;
+    // A slice without an end goes to the end of the image.
+    const [start, end = blob.size] = target.slice;
     if (start % SECTOR || end % SECTOR) throw new Error(t('flash.sector'));
     if (blob.size < end) {
       throw new Error(t('flash.short', { size: blob.size, end }));
@@ -55,80 +64,10 @@ export function prepare(board, target, blob) {
   return part;
 }
 
-// The FIT at fitLba, read from its flattened device tree header:
-//   headerEnd   end of the header, in bytes from the start of the image file
-//   images      name -> { at, size } for the images with external data, `at`
-//               in bytes from the start of the image file (data-position from
-//               the start of the FIT, or data-offset after the header rounded
-//               up to 4 bytes)
-//   embedded    names of the images whose data is inside the header
-//   noData      names of the images with no data, or external data without
-//               a data-size
-// A header that cannot be walked to its end is refused.
+// The FIT of the image file at sector fitLba (fit.js).
 async function fitImages(blob, fitLba) {
   const fit = fitLba * SECTOR;
-  const head = new DataView(await blob.slice(fit, fit + 64 * 1024).arrayBuffer());
-  const refuse = (why) => new Error(t('flash.nothing', { why }));
-  const bad = () => refuse(t('flash.fitBad', { lba: fitLba }));
-  if (head.byteLength < 40 || head.getUint32(0) !== 0xd00dfeed) throw refuse(t('flash.noFit', { lba: fitLba }));
-  const total = head.getUint32(4), offStruct = head.getUint32(8), offStrings = head.getUint32(12);
-  if (total > head.byteLength) throw refuse(t('flash.fitLarge'));
-  if (total < 40 || offStruct < 40 || offStruct >= total || offStrings > total || offStruct % 4) throw bad();
-  const bytes = new Uint8Array(head.buffer, head.byteOffset, total);
-  const str = (o, end) => {
-    let e = o;
-    while (e < end && bytes[e]) e++;
-    if (e >= end) throw bad();
-    return new TextDecoder().decode(bytes.subarray(o, e));
-  };
-  const path = [];
-  const props = {};
-  let ended = false;
-  for (let p = offStruct; !ended;) {
-    if (p + 4 > total) throw bad();
-    const tok = head.getUint32(p); p += 4;
-    if (tok === 1) {
-      const name = str(p, total);
-      path.push(name);
-      if (path.length === 3 && path[1] === 'images') props[name] ||= {};
-      p = (p + new TextEncoder().encode(name).length + 1 + 3) & ~3;
-    } else if (tok === 2) {
-      if (!path.length) throw bad();
-      path.pop();
-    } else if (tok === 3) {
-      if (p + 8 > total) throw bad();
-      const len = head.getUint32(p), nameOff = head.getUint32(p + 4); p += 8;
-      if (p + len > total || offStrings + nameOff >= total) throw bad();
-      const name = str(offStrings + nameOff, total);
-      if (path.length === 3 && path[1] === 'images') {
-        const im = (props[path[2]] ||= {});
-        if (name === 'data') im.data = true;
-        else if (len === 4) im[name] = head.getUint32(p);
-      }
-      p = (p + len + 3) & ~3;
-    } else if (tok === 4) {
-      continue;
-    } else if (tok === 9) {
-      if (path.length) throw bad();
-      ended = true;
-    } else {
-      throw bad();
-    }
-  }
-  const images = {}, embedded = [], noData = [];
-  for (const [name, v] of Object.entries(props)) {
-    const at = v['data-position'] != null ? fit + v['data-position']
-      : v['data-offset'] != null ? fit + ((total + 3) & ~3) + v['data-offset'] : null;
-    if (at != null) {
-      if (v['data-size'] == null) noData.push(name);
-      images[name] = { at, size: v['data-size'] ?? 0 };
-    } else if (v.data) {
-      embedded.push(name);
-    } else {
-      noData.push(name);
-    }
-  }
-  return { headerEnd: fit + total, images, embedded, noData };
+  return parseFit(new Uint8Array(await blob.slice(fit, fit + 64 * 1024).arrayBuffer()), fitLba);
 }
 
 // For a write that keeps the saved UEFI settings: check in the FIT of the
@@ -146,7 +85,7 @@ async function fitImages(blob, fitLba) {
 // [{ start, end, lba }] (bytes of the file, sector on the storage): none when
 // everything comes before them, as in the release images.
 export async function checkSettingsSlot(blob, target, layout) {
-  const refuse = (why) => new Error(t('flash.nothing', { why }));
+  const refuse = nothing;
   const { headerEnd, images, embedded, noData } = await fitImages(blob, layout.fitLba);
   if (!layout.fd) {
     const nv = images.nvdata;
@@ -193,10 +132,44 @@ export async function checkDownload(blob, target) {
   }
 }
 
-export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
+// A command of the loader that reads, tried three times: it may still be
+// starting. null when it does not answer.
+async function retry(command, wait) {
+  for (let i = 0; i < 3; i++) {
+    if (i) await wait(1000);
+    const got = await command();
+    if (got) return got;
+  }
+  return null;
+}
+
+// Size of the storage the loader selected, in bytes, or null.
+async function storageSize(rk) {
+  const { exitCode, lines } = await rk.run(['rfi']);
+  const m = exitCode === 0 && /Flash Size:\s*(\d+)\s*Sectors/i.exec(lines.join('\n'));
+  return m ? +m[1] * SECTOR : null;
+}
+
+// The parts read back from the storage as they were written.
+async function compare(readLba, parts) {
+  const CHUNK = 1024 * 1024;
+  for (const { blob, lba } of parts) {
+    for (let at = 0; at < blob.size; at += CHUNK) {
+      const want = new Uint8Array(await blob.slice(at, at + CHUNK).arrayBuffer());
+      const got = await readLba(lba + at / SECTOR, want.length / SECTOR);
+      const diff = want.findIndex((x, i) => x !== got[i]);
+      if (diff >= 0) throw new Error(t('flash.readBack', { lba: lba + Math.floor((at + diff) / SECTOR) }));
+    }
+  }
+}
+
+const sleep = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
+export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav, wait = sleep }) {
   if (isWindows(nav)) throw new Error(t('win.off'));
   let loaderMount = null;
   let fwMount = null;
+  let wrote = false;
   const tailMounts = [];
   try {
     // Downloads start now and run while the user picks the device. A custom
@@ -230,9 +203,12 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       await checkDownload(fwBlob, target);
       ui.log(`SHA-256 ${target.sha256}: OK`, 'dim');
     }
-    const part = prepare(board, target, fwBlob);
-    // Parts of the FIT that lie after the saved settings, written on their own.
-    const tail = target.keepsSettings ? await checkSettingsSlot(fwBlob, target, target.keepsSettings) : [];
+    const rk3588 = board.layout === 'rk3588' && !!target.image;
+    const whole = prepare(board, target, fwBlob);
+    // `tail`: parts of the image that lie after the saved settings, written on their own.
+    const [main, ...tail] = rk3588 ? await checkRk3588Image(fwBlob, board, target)
+      : [null, ...(target.keepsSettings ? await checkSettingsSlot(fwBlob, target, target.keepsSettings) : [])];
+    const part = main ? fwBlob.slice(main.start, main.end) : whole;
     const writing = part.size + tail.reduce((n, r) => n + r.end - r.start, 0);
     ui.log(`Loader: ${(loaderBlob.size / 1024).toFixed(0)} KiB`);
     ui.log(`Image: ${(fwBlob.size / 1048576).toFixed(1)} MiB` + (target.slice ? `, writing ${(writing / 1048576).toFixed(1)} MiB of it` : ''));
@@ -240,7 +216,8 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
     loaderMount = await rk.mountBlob('loader.bin', loaderBlob);
     fwMount = await rk.mountBlob('firmware.img', part);
     for (const [i, r] of tail.entries()) {
-      tailMounts.push({ lba: r.lba, mount: await rk.mountBlob(`firmware-${i + 2}.img`, fwBlob.slice(r.start, r.end)) });
+      const blob = fwBlob.slice(r.start, r.end);
+      tailMounts.push({ lba: r.lba, blob, mount: await rk.mountBlob(`firmware-${i + 2}.img`, blob) });
     }
 
     if (maskrom) {
@@ -259,14 +236,40 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav }) {
       ui.log('The device is already in loader mode.', 'dim');
     }
 
+    // Sectors of the storage; a loader that does not answer ends the run.
+    const readLba = async (lba, sectors) => {
+      const got = await retry(() => rk.readLba(lba, sectors), wait);
+      if (!got) throw new Error(t(wrote ? 'flash.noReadBack' : 'flash.noRead', { lba }));
+      return got;
+    };
+    if (rk3588) {
+      ui.status(t('status.reading', { storage: tr(board.storage) }));
+      const size = await retry(() => storageSize(rk), wait);
+      if (size == null) throw new Error(t('flash.noSize', { storage: tr(board.storage) }));
+      ui.log(`Storage: ${size / SECTOR} sectors`);
+      if (fwBlob.size > size) throw new Error(t('flash.fit', { storage: tr(board.storage), mib: Math.floor(size / 1048576) }));
+      if (target.slice) {
+        await checkRk3588Board(fwBlob, board, readLba);
+        ui.log('Partition table and firmware on the board: OK', 'dim');
+      }
+    }
+
     ui.status(t('status.writing', { storage: tr(board.storage) }));
+    const parts = [...tailMounts, { lba: target.lba, blob: part, mount: fwMount }];
     // The parts after the settings first: the FIT header that points at
     // them is in the main part, so the new layout only takes effect once
     // everything it needs is on the storage.
-    for (const { lba, mount } of [...tailMounts, { lba: target.lba, mount: fwMount }]) {
+    for (const { lba, mount } of parts) {
+      wrote = true;
       ui.log(`\n$ rkdeveloptool wl ${lba} ${mount.path.split('/').pop()}`);
       const wl = await rk.run(['wl', String(lba), mount.path]);
       if (wl.exitCode !== 0) throw new Error(t('flash.wl', { code: wl.exitCode, storage: tr(board.storage) }));
+    }
+
+    if (rk3588) {
+      ui.status(t('status.compare'));
+      await compare(readLba, parts);
+      ui.log('Read back and compared: OK', 'dim');
     }
 
     ui.log('\n$ rkdeveloptool rd');

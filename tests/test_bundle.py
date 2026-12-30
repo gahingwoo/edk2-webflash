@@ -152,5 +152,70 @@ class OtherBoards(unittest.TestCase):
         self._bundle(bytes(raw), digest=False)             # no digest: gzip CRC only
 
 
+class LatestRelease(unittest.TestCase):
+    """The TaishanPi 4M: edk2-rk3588's latest release, a raw image checked against SHA256SUMS.txt."""
+    NAME = 'tspi-4m_UEFI_Release_v1.2.img'
+
+    def _image(self):
+        raw = bytearray(4096 * 512)
+        raw[2048 * 512:2048 * 512 + 4] = b'\xd0\x0d\xfe\xed'
+        return bytes(raw)
+
+    def _release(self, **kw):
+        names = ('SHA256SUMS.txt', 'rock-5b_UEFI_Release_v1.2.img', 'tspi-4m_UEFI_Debug_v1.2.img',
+                 'tspi-4m_UEFI_Release_v1.2-from-lba34.img', self.NAME)
+        return rel('v1.2', assets=[{'name': n, 'browser_download_url': n} for n in names], **kw)
+
+    def _patch(self, name, value):
+        self.addCleanup(setattr, bundle, name, getattr(bundle, name))
+        setattr(bundle, name, value)
+
+    def test_asset(self):
+        """The Release image, whole: not Debug, not the one from sector 34, not another board's."""
+        self.assertEqual(bundle.other_asset(self._release(), bundle.OTHER_BOARDS['tspi4m'][1])['name'], self.NAME)
+
+    def test_find(self):
+        asked = []
+        self._patch('fetch_releases', lambda repo: asked.append(('all', repo)) or [])
+        self._patch('fetch_latest', lambda repo: asked.append(('latest', repo)) or self._release())
+        found = bundle.find_other_boards()
+        self.assertEqual(asked, [('all', 'gahingwoo/quartz64_uefi'), ('latest', 'gahingwoo/edk2-rk3588')])
+        self.assertEqual(found['tspi4m']['tag_name'], 'v1.2')
+        self._patch('fetch_latest', lambda repo: rel('v1.3', assets=[]))
+        self.assertIsNone(bundle.find_other_boards()['tspi4m'])
+
+    def _bundle(self, raw, sums):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        site = os.path.join(tmp, 'site')
+        os.makedirs(site)
+
+        def fake_download(a, dest):
+            data = sums.encode() if a['name'] == 'SHA256SUMS.txt' else raw
+            with open(dest, 'wb') as f:
+                f.write(data)
+            return hashlib.sha256(data).hexdigest()
+        self._patch('download', fake_download)
+        return bundle.bundle_other_board('tspi4m', self._release(), site, tmp), site
+
+    def test_bundle(self):
+        raw = self._image()
+        sha = hashlib.sha256(raw).hexdigest()
+        d, site = self._bundle(raw, f'{sha}  {self.NAME}\n')
+        self.assertEqual(d['image'], {'version': 'v1.2', 'file': 'tspi4m-emmc-edk2.img', 'size': len(raw), 'sha256': sha})
+        with open(os.path.join(site, 'tspi4m-emmc-edk2.img'), 'rb') as f:
+            self.assertEqual(f.read(), raw)
+
+    def test_refuses(self):
+        raw = self._image()
+        with self.assertRaises(bundle.Refused):
+            self._bundle(raw, '0' * 64 + f'  {self.NAME}\n')
+        with self.assertRaises(bundle.Refused):
+            self._bundle(raw, '')
+        flat = bytes(len(raw))
+        with self.assertRaises(bundle.Refused):
+            self._bundle(flat, f'{hashlib.sha256(flat).hexdigest()}  {self.NAME}\n')
+
+
 if __name__ == '__main__':
     unittest.main()

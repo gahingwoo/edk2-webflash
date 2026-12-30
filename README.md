@@ -1,7 +1,8 @@
 # edk2-webflash
 
 WebUSB flasher for EDK2 UEFI on Rockchip boards: [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576)
-on RK3576, and [quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/tree/tspi1m-v2) on the RK3566 TaishanPi 1M.
+on RK3576, [quartz64_uefi](https://github.com/gahingwoo/quartz64_uefi/tree/tspi1m-v2) on the RK3566 TaishanPi 1M,
+and [edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588/releases/latest) on the RK3588 TaishanPi 4M.
 It runs in the browser, with no app to install and no USB passthrough.
 It wraps [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) compiled to WASM with Emscripten.
 
@@ -26,7 +27,7 @@ and a Windows install without a USB stick, are in the desktop app
 The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 
 1. **Board**: JLCLab (LCKFB) TaishanPi 3M, JLCLab (LCKFB) TaishanPi 1M,
-   ArmSoM CM5-IO or Radxa ROCK 4D.
+   JLCLab (LCKFB) TaishanPi 4M, ArmSoM CM5-IO or Radxa ROCK 4D.
 2. **What to write**: one of the choices in the table below, and where the UEFI
    image comes from (see [Release channels](#release-channels)).
 3. **Review**: the page lists what will be written and where, and how to put
@@ -46,6 +47,8 @@ The page is a three-step wizard, laid out and worded as Maskrom Studio's.
 | TaishanPi 3M | UEFI firmware, keep the partitions | sectors 64 to 43647 of the same image, to sector 64 |
 | TaishanPi 1M | UEFI firmware, whole image | `TAISHANPI-1M_EFI.img.gz` of quartz64_uefi, decompressed, to the eMMC, from sector 0 |
 | TaishanPi 1M | UEFI firmware, keep the partitions | sectors 64 to 26367 of the same image, to sector 64, and any part of the FIT after sector 26623 to its own sector |
+| TaishanPi 4M | UEFI firmware, whole image | `tspi-4m_UEFI_Release_<ver>.img` of edk2-rk3588 to the eMMC, from sector 0 |
+| TaishanPi 4M | UEFI firmware, keep the partition table | the same image from sector 34 to its end, to sector 34 |
 | any | A file from this computer | the file, from sector 0 |
 
 The whole eMMC images carry a partition table, so they replace an installed
@@ -72,6 +75,19 @@ settings or outside its partition, or a header that cannot be read, is refused
 before anything is written. The 1M uses
 `rk356x_spl_loader_v1.21.113.bin` (rkbin, RK3568MINIALL.ini) and USB ID
 2207:350a; the RK3576 boards use `rk3576_spl_loader.bin` and 2207:350e.
+
+The TaishanPi 4M image (edk2-rk3588, about 7 MiB) has a partition table in
+sectors 0 to 33, the idblock from sector 64 and the FIT from sector 2048. The
+firmware keeps its UEFI settings in sectors 15872 to 16255, past the end of the
+image, so neither choice writes them. Before the board is touched the page
+checks the image's table, idblock and FIT, that the FIT is built for `tspi-4m`
+and that it stays clear of the settings. "Keep the partition table" then reads
+the eMMC and refuses it unless its `uboot` partition holds this board's
+firmware and no other partition lies in the way. A write that broke off can be
+repeated: it is enough that the partition and the settings are there. What was
+written is read back and compared before the board restarts. The rules are
+those of Maskrom Studio. The 4M uses `rk3588_spl_loader_v1.16.113.bin` (rkbin
+f02d10e, RK3588MINIALL.ini; v1.19.113 does not run on it) and USB ID 2207:350b.
 
 ### Release channels
 
@@ -113,6 +129,8 @@ src/app.js            the wizard and what it shows (main thread)
 src/boards.js         boards, their choices, sectors and wording
 src/i18n.js           English and Chinese wording, and the language choice
 src/flash.js          the write sequence, with everything it touches passed in
+src/fit.js            reads a FIT header
+src/rk3588.js         checks an edk2-rk3588 image, and the eMMC it goes to
 src/proxy.js          Promise-based Worker RPC wrapper
 src/worker.js         Dedicated Worker: WASM host, WORKERFS mount manager
 src/theme.js          light or dark from localStorage.theme, else the system
@@ -129,7 +147,9 @@ rock4d-spi-edk2.img   CI-bundled from the latest edk2-rk3576 release (not in tre
 cm5io-emmc-edk2.img
 tspi3m-emmc-edk2.img
 tspi1m-emmc-edk2.img  CI-bundled from quartz64_uefi, decompressed (not in tree)
-rk3576_spl_loader.bin, rk356x_spl_loader_v1.21.113.bin   the MaskROM loaders
+tspi4m-emmc-edk2.img  CI-bundled from the latest edk2-rk3588 release (not in tree)
+rk3576_spl_loader.bin, rk356x_spl_loader_v1.21.113.bin,
+rk3588_spl_loader_v1.16.113.bin   the MaskROM loaders
 prerelease/*.img      the same names, when the Pre-release channel is a different release
 ci/*.img              the same names, from the rolling ci release
 firmware.json         per channel: the release, its commit for CI, and each
@@ -191,8 +211,10 @@ Pre-release or CI channel cannot be bundled, it is left out and the page shows
 it as unavailable; the Release channel failing stops the deploy. The
 TaishanPi 1M image is the newest gahingwoo/quartz64_uefi release with
 `TAISHANPI-1M_EFI.img.gz`, stored decompressed so the page checks and slices
-the bytes it writes; if it cannot be bundled, the 1M is left out and the rest
-deploys.
+the bytes it writes. The TaishanPi 4M image is the one of
+[edk2-rk3588's latest release](https://github.com/gahingwoo/edk2-rk3588/releases/latest),
+checked against its `SHA256SUMS.txt`. If one of the two cannot be bundled, that
+board is left out and the rest deploys.
 
 
 ## License
@@ -206,4 +228,6 @@ GPL-2.0. See [LICENSE](LICENSE).
 | coi-serviceworker | MIT |
 | [PatternFly](https://www.patternfly.org/) 6 CSS and Red Hat fonts | MIT, OFL-1.1 |
 | [edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576) firmware | BSD-2-Clause-Patent |
+| [edk2-rk3588](https://github.com/gahingwoo/edk2-rk3588#licenses) firmware | BSD-2-Clause-Patent, parts GPL-2.0, Rockchip's binaries under rkbin's |
+| MaskROM loaders, from Rockchip's [rkbin](https://github.com/rockchip-linux/rkbin) | Rockchip's own, in rkbin's [LICENSE](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE) |
 

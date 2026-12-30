@@ -3,13 +3,17 @@
 // Every write is "rkdeveloptool wl <lba> <file>" through the board's
 // `loader`: rk3576_spl_loader.bin selects the SPI NOR on the ROCK 4D and the
 // eMMC on the CM5-IO and the TaishanPi 3M; rk356x_spl_loader_v1.21.113.bin
-// (rkbin, RK3568MINIALL.ini) the eMMC on the TaishanPi 1M. `usb` is the USB ID
+// (rkbin, RK3568MINIALL.ini) the eMMC on the TaishanPi 1M;
+// rk3588_spl_loader_v1.16.113.bin (rkbin f02d10e, RK3588MINIALL.ini, Rockchip's
+// licence in rkbin's LICENSE) the eMMC on the TaishanPi 4M. v1.19.113 of that
+// one does not run on the 4M. `usb` is the USB ID
 // the board shows in MaskROM and in loader mode; the device prompt lists only
 // that one.
 //
 // A target with `slice` writes only part of the image file: `slice` is
 // [first byte, end byte) of the file and `lba` is where that part belongs on
-// the storage. The numbers come from edk2-rk3576's docs/FLASHING.md.
+// the storage. Without an end byte it goes to the end of the file. The numbers
+// come from edk2-rk3576's docs/FLASHING.md, or from the board's own comment.
 //
 // A target with `image` is a UEFI image of edk2-rk3576. Which file that is
 // depends on the release channel chosen on the page: withImage() puts the
@@ -51,6 +55,13 @@ const TSPI1M_KEEP = { fitLba: 20480, fitEndLba: 30720, fd: 'uboot', varsOffset: 
 
 const RK3576 = { loader: 'rk3576_spl_loader.bin', usb: { vendorId: 0x2207, productId: 0x350e } };
 const RK3566 = { loader: 'rk356x_spl_loader_v1.21.113.bin', usb: { vendorId: 0x2207, productId: 0x350a } };
+const RK3588 = { loader: 'rk3588_spl_loader_v1.16.113.bin', usb: { vendorId: 0x2207, productId: 0x350b } };
+
+// The first sector after the partition table (GPT: sectors 0 to 33). The image of
+// edk2-rk3588 is the whole firmware from there on: idblock from sector 64, FIT
+// from sector 2048. It ends before its UEFI settings, sectors 15872 to 16255.
+// rk3588.js checks all of that in the image, and the table on the board.
+const RK3588_KEEP_LBA = 34;
 
 const BUTTON_STEPS = [
   L('Unplug the board from power.', '断开开发板电源。'),
@@ -194,6 +205,41 @@ export const BOARDS = [
         note: KEEP_NOTE,
         erases: L('Sectors 64 to 26367 of the eMMC, the firmware, are rewritten, and the part of the firmware an image puts after the UEFI settings, if any. The partition table, the other partitions and the saved UEFI settings stay. Use this only on an eMMC that was set up with the whole image before.',
           'eMMC 的扇区 64 到 26367（固件）会被重写；如果镜像把部分固件放在 UEFI 设置之后，这部分也会被重写。分区表、其他分区和已保存的 UEFI 设置保持不变。仅用于之前用完整镜像装过的 eMMC。'),
+        done: L('The board restarts into the new firmware.', '开发板重启进入新固件。'),
+      },
+    ],
+  },
+  {
+    id: 'tspi4m',
+    name: 'JLCLab (LCKFB) TaishanPi 4M',
+    soc: 'RK3588', ...RK3588,
+    storage: EMMC,
+    // Firmware from edk2-rk3588. `device` is what its FIT calls this board.
+    source: { repo: 'gahingwoo/edk2-rk3588', name: 'edk2-rk3588', releases: 'releases/latest' },
+    layout: 'rk3588', device: 'tspi-4m',
+    maskrom: [
+      L('Power the board and connect its USB-C port marked OTG to this computer.', '给开发板通电，用数据线把标有 OTG 的 USB-C 口连接到这台电脑。'),
+      L('Hold the MSK button, press the RST button once, and release MSK after about two seconds.', '按住 MSK 按键，按一下 RST 按键，大约两秒后松开 MSK。'),
+    ],
+    maskromNote: L('The buttons are on the bottom edge: RST, REC, MSK and PWR.', '按键在板子下边缘：RST、REC、MSK 和 PWR。'),
+    maskromLink: {
+      text: L('MaskROM mode on the TaishanPi 4M', 'TaishanPi 4M 的 MaskROM 模式'),
+      href: L('https://jlclab-io.github.io/docs/taishanpi-4m/getting-started/maskrom#maskrom-mode', 'https://jlclab-io.github.io/docs/zh/taishanpi-4m/getting-started/maskrom#maskrom-mode'),
+    },
+    targets: [
+      {
+        id: 'uefi', label: UEFI_WHOLE, image: 'tspi4m', file: 'tspi4m-emmc-edk2.img', lba: 0,
+        note: L('For the first installation, or an eMMC you want to start again.', '用于首次安装，或想从头开始的 eMMC。'),
+        erases: L('The partition table and the firmware, about the first 7 MiB of the eMMC, are replaced. A system installed on the eMMC is lost: the stock one, Armbian or Windows. UEFI settings this firmware saved before stay.',
+          'eMMC 的分区表和固件（大约前 7 MiB）会被替换。装在 eMMC 上的系统会丢失，包括出厂系统、Armbian 和 Windows。此固件之前保存的 UEFI 设置保持不变。'),
+        done: L('The board restarts into UEFI from the eMMC.', '开发板从 eMMC 重启进入 UEFI。'),
+      },
+      {
+        id: 'uefi-keep', label: L('UEFI firmware, keep the partition table', 'UEFI 固件，保留分区表'), image: 'tspi4m', file: 'tspi4m-emmc-edk2.img',
+        slice: [RK3588_KEEP_LBA * SECTOR], lba: RK3588_KEEP_LBA,
+        note: L('For an eMMC that already has this firmware, with or without a system. Only the firmware is written.', '用于已装有此固件的 eMMC，有没有系统都可以。只写入固件。'),
+        erases: L('The firmware is rewritten, from sector 34 to the end of the image. The partition table, the installed systems and the saved UEFI settings stay. The eMMC is read first, and nothing is written if it was not set up with the whole image before.',
+          '从扇区 34 到镜像末尾的固件会被重写。分区表、已安装的系统和已保存的 UEFI 设置保持不变。写入前会先读取 eMMC，如果之前没有用完整镜像装过，则不会写入任何内容。'),
         done: L('The board restarts into the new firmware.', '开发板重启进入新固件。'),
       },
     ],

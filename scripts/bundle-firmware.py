@@ -28,12 +28,14 @@ The stable channel must bundle completely or the script fails, as before. The
 other two are left out of firmware.json with a warning when they cannot be
 bundled, so a CI release being replaced at that moment does not stop a deploy.
 
-Boards from another repository (OTHER_BOARDS) have no channels: the newest
-release of that repository with the board's asset is used, under
-firmware.json "boards". Their asset is a gzip of the raw image; it is stored
-decompressed, so the page checks the SHA-256 of the very bytes it writes and
-can slice them without unpacking in the browser. A board that cannot be
-bundled is left out with a warning; it never stops the deploy.
+Boards from another repository (OTHER_BOARDS) have no channels: one release
+of that repository with the board's asset is used, under firmware.json
+"boards". For the TaishanPi 1M it is the newest one, and the asset is a gzip
+of the raw image; it is stored decompressed, so the page checks the SHA-256 of
+the very bytes it writes and can slice them without unpacking in the browser.
+For the TaishanPi 4M it is the release GitHub calls the latest, never a
+pre-release, and the raw image is checked against its SHA256SUMS.txt. A board
+that cannot be bundled is left out with a warning; it never stops the deploy.
 
 Needs only the Python standard library. GH_TOKEN, if set, is sent to the API.
 """
@@ -59,11 +61,16 @@ BOARDS = {
     'tspi3m': ('TaishanPi3M-emmc-edk2-', 'tspi3m-emmc-edk2.img'),
 }
 # Boards whose firmware is not edk2-rk3576: board id -> (repository, asset
-# name, file name on the site, FIT sector). The asset is a gzip of the raw
-# image; the FIT sector is checked so a different layout is never served.
+# name, file name on the site, FIT sector). {tag} in the asset name is the
+# release's tag. An asset ending in .gz is a gzip of the raw image. The FIT
+# sector is checked so a different layout is never served.
 OTHER_BOARDS = {
     'tspi1m': ('gahingwoo/quartz64_uefi', 'TAISHANPI-1M_EFI.img.gz', 'tspi1m-emmc-edk2.img', 20480),
+    # The whole image, not the -from-lba34 one: the page cuts it itself.
+    'tspi4m': ('gahingwoo/edk2-rk3588', 'tspi-4m_UEFI_Release_{tag}.img', 'tspi4m-emmc-edk2.img', 2048),
 }
+# Boards that take the release GitHub calls the latest, not the newest version.
+LATEST_ONLY = ('tspi4m',)
 CHANNEL_DIR = {'stable': '', 'prerelease': 'prerelease/', 'ci': 'ci/'}
 # The photo of the TaishanPi 3M's MaskROM pads: a release download is sent as
 # an attachment, so a link to it saves a file. Served from the site it opens
@@ -173,6 +180,11 @@ def _request(url, accept='application/vnd.github+json'):
     return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300)
 
 
+def fetch_latest(repo):
+    with _request(f'https://api.github.com/repos/{repo}/releases/latest') as r:
+        return json.load(r)
+
+
 def fetch_releases(repo=REPO):
     with _request(f'https://api.github.com/repos/{repo}/releases?per_page=100') as r:
         return json.load(r)
@@ -189,13 +201,19 @@ def download(asset, dest):
 
 
 # ── Boards from other repositories ───────────────────────────────────────────
+def other_asset(release, asset_name):
+    """The asset of a release with this name, {tag} put in, or None."""
+    name = asset_name.replace('{tag}', release['tag_name'])
+    return next((a for a in release.get('assets', []) if a.get('name') == name), None)
+
+
 def pick_board_release(releases, asset_name):
     """The newest release (by version, drafts never) that has asset_name."""
     best = None
     for r in releases:
         if not isinstance(r, dict) or r.get('draft') or not isinstance(r.get('tag_name'), str):
             continue
-        if not any(a.get('name') == asset_name for a in r.get('assets', [])):
+        if not other_asset(r, asset_name):
             continue
         if best is None or compare_versions(_version(r), _version(best)) > 0:
             best = r
@@ -211,7 +229,8 @@ def find_other_boards():
     found = {}
     for board, (repo, asset_name, _, _) in OTHER_BOARDS.items():
         try:
-            found[board] = pick_board_release(fetch_releases(repo), asset_name)
+            releases = [fetch_latest(repo)] if board in LATEST_ONLY else fetch_releases(repo)
+            found[board] = pick_board_release(releases, asset_name)
         except Exception as e:  # network, API: the other boards still deploy
             print(f'{board}: cannot list {repo} releases ({e}); left out', file=sys.stderr)
             found[board] = None
@@ -228,27 +247,34 @@ def check_layout(path, fit_lba):
 
 def bundle_other_board(board, release, site, tmp):
     repo, asset_name, site_name, fit_lba = OTHER_BOARDS[board]
-    asset = next(a for a in release['assets'] if a['name'] == asset_name)
-    gz = os.path.join(tmp, asset_name)
-    got = download(asset, gz)
+    asset = other_asset(release, asset_name)
+    asset_name = asset['name']
+    packed = os.path.join(tmp, asset_name)
+    got = download(asset, packed)
     # GitHub records a SHA-256 for every asset uploaded since mid 2025.
     digest = (asset.get('digest') or '').lower()
     if digest.startswith('sha256:') and digest[7:] != got:
         raise Refused(f'{asset_name}: SHA-256 {got}, GitHub says {digest[7:]}')
-    raw = os.path.join(tmp, site_name)
-    h, size = hashlib.sha256(), 0
-    try:
-        # gzip checks its own CRC-32 and length at the end of the stream.
-        with gzip.open(gz, 'rb') as src, open(raw, 'wb') as dst:
-            while chunk := src.read(1 << 20):
-                h.update(chunk)
-                size += len(chunk)
-                dst.write(chunk)
-    except (OSError, EOFError) as e:
-        raise Refused(f'{asset_name}: {e}')
+    if asset_name.endswith('.gz'):
+        raw = os.path.join(tmp, site_name)
+        h = hashlib.sha256()
+        try:
+            # gzip checks its own CRC-32 and length at the end of the stream.
+            with gzip.open(packed, 'rb') as src, open(raw, 'wb') as dst:
+                while chunk := src.read(1 << 20):
+                    h.update(chunk)
+                    dst.write(chunk)
+        except (OSError, EOFError) as e:
+            raise Refused(f'{asset_name}: {e}')
+        sha = h.hexdigest()
+    else:
+        raw, sha = packed, got
+        want = release_sums(release, tmp, board).get(asset_name)
+        if got != want:
+            raise Refused(f'{asset_name}: SHA-256 {got}, SHA256SUMS.txt says {want}')
     check_layout(raw, fit_lba)
+    size = os.path.getsize(raw)
     shutil.move(raw, os.path.join(site, site_name))
-    sha = h.hexdigest()
     print(f'  {board}: {repo} {release["tag_name"]} {asset_name} -> {site_name} ({size} bytes, {sha[:12]})')
     return {
         'repo': repo,
@@ -266,14 +292,19 @@ class Refused(Exception):
     pass
 
 
-def bundle_channel(channel, release, site, tmp, strict):
-    sums_asset = next((a for a in release.get('assets', []) if a['name'] == 'SHA256SUMS.txt'), None)
-    if not sums_asset:
+def release_sums(release, tmp, prefix):
+    """SHA256SUMS.txt of a release: file name -> SHA-256."""
+    asset = next((a for a in release.get('assets', []) if a['name'] == 'SHA256SUMS.txt'), None)
+    if not asset:
         raise Refused(f"release {release['tag_name']} has no SHA256SUMS.txt")
-    p = os.path.join(tmp, f'{channel}-SHA256SUMS.txt')
-    download(sums_asset, p)
+    p = os.path.join(tmp, f'{prefix}-SHA256SUMS.txt')
+    download(asset, p)
     with open(p, encoding='utf-8') as f:
-        sums = parse_sums(f.read())
+        return parse_sums(f.read())
+
+
+def bundle_channel(channel, release, site, tmp, strict):
+    sums = release_sums(release, tmp, channel)
     images = {}
     for board, (prefix, site_name) in BOARDS.items():
         asset, version = image_asset(release, prefix)

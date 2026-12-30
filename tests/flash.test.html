@@ -243,7 +243,7 @@ const versions = { channels: {
   const keep = m1.targets.find((x) => x.id === 'uefi-keep'), whole = m1.targets.find((x) => x.id === 'uefi');
   const img1m = await tspi1mImage();
   ok(m1.soc === 'RK3566' && m1.loader === 'rk356x_spl_loader_v1.21.113.bin' && m1.usb.vendorId === 0x2207 && m1.usb.productId === 0x350a, '1M: RK3566 loader and USB ID 2207:350a');
-  ok(BOARDS.filter((b) => b.id !== 'tspi1m').every((b) => b.loader === 'rk3576_spl_loader.bin' && b.usb.productId === 0x350e), 'RK3576 boards: RK3576 loader and USB ID 2207:350e');
+  ok(BOARDS.filter((b) => b.soc === 'RK3576').every((b) => b.loader === 'rk3576_spl_loader.bin' && b.usb.productId === 0x350e), 'RK3576 boards: RK3576 loader and USB ID 2207:350e');
   ok(JSON.stringify(usbFilter(m1)) === '[{"vendorId":8711,"productId":13578}]', '1M: the device prompt lists 2207:350a only');
   ok(whole.lba === 0 && !whole.slice && prepare(m1, whole, img1m).size === 16 * MIB, '1M whole image: 16 MiB from sector 0');
   const part = prepare(m1, keep, img1m);
@@ -322,6 +322,177 @@ const versions = { channels: {
   const walk = (o) => { if (o && typeof o === 'object') { if ('en' in o && 'zh' in o) texts.push(o); else Object.values(o).forEach(walk); } };
   walk(m1);
   ok(texts.length >= 8 && texts.every((x) => x.en && x.zh && (x.en === "eMMC" || x.en !== x.zh)), `1M: every text has English and Chinese (${texts.length})`);
+}
+// TaishanPi 4M (RK3588, edk2-rk3588)
+{
+  const m4 = boardById('tspi4m');
+  const keep = m4.targets.find((x) => x.id === 'uefi-keep'), whole = m4.targets.find((x) => x.id === 'uefi');
+  const enc = new TextEncoder();
+  const bytes = async (blob) => new Uint8Array(await blob.arrayBuffer());
+  const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return ~c >>> 0; };
+  // Sectors 0 to 33: a GPT with these [name, first, last].
+  function gpt(parts) {
+    const b = new Uint8Array(34 * 512), v = new DataView(b.buffer);
+    b.set(enc.encode('EFI PART'), 512);
+    v.setUint32(524, 92, true); v.setBigUint64(584, 2n, true); v.setUint32(592, 128, true); v.setUint32(596, 128, true);
+    parts.forEach(([name, first, last], i) => {
+      const at = 1024 + i * 128;
+      b.fill(0x11 + i, at, at + 32);
+      v.setBigUint64(at + 32, BigInt(first), true); v.setBigUint64(at + 40, BigInt(last), true);
+      [...name].forEach((c, j) => v.setUint16(at + 56 + j * 2, c.charCodeAt(0), true));
+    });
+    v.setUint32(600, crc(b.subarray(1024, 1024 + 128 * 128)), true);
+    v.setUint32(528, crc(b.subarray(512, 604)), true);
+    return b;
+  }
+  // The FIT with the offsets and sizes of v1.1-woa.2, for the board `device`.
+  function fit4m({ device = 'tspi-4m', nvAt = 0x6c0000, edk2 = 'edk2' } = {}) {
+    const names = ['data-position', 'data-size', 'data-offset', 'description', 'default'];
+    const strings = enc.encode(names.join('\0') + '\0');
+    const off = (n) => names.slice(0, names.indexOf(n)).join('\0').length + (names.indexOf(n) ? 1 : 0);
+    const words = [];
+    const raw = (b) => { const p = new Uint8Array((b.length + 3) & ~3); p.set(b); for (let i = 0; i < p.length; i += 4) words.push(new DataView(p.buffer).getUint32(i)); };
+    const node = (name, body) => { words.push(1); raw(enc.encode(name + '\0')); body(); words.push(2); };
+    const num = (n, x) => words.push(3, 4, off(n), x);
+    const text = (n, x) => { const b = enc.encode(x + '\0'); words.push(3, b.length, off(n)); raw(b); };
+    node('', () => {
+      node('images', () => {
+        node('nvdata', () => { num('data-size', 0x30000); num('data-position', nvAt); });
+        node(edk2, () => { num('data-size', 0x500000); num('data-offset', 0); });
+        node('fdt', () => { num('data-size', 0x1e95); num('data-offset', 0x5a7000); });
+      });
+      node('configurations', () => { text('default', 'conf'); node('conf', () => text('description', device)); });
+    });
+    words.push(9);
+    const b = new Uint8Array(40 + words.length * 4 + strings.length), v = new DataView(b.buffer);
+    [0xd00dfeed, b.length, 40, 40 + words.length * 4, 40, 17, 16, 0, strings.length, words.length * 4].forEach((x, i) => v.setUint32(i * 4, x));
+    words.forEach((w, i) => v.setUint32(40 + i * 4, w));
+    b.set(strings, 40 + words.length * 4);
+    return b;
+  }
+  const SECTORS = 13645;  // v1.1-woa.2
+  // An image, its sectors filled with `seed` so that two builds differ.
+  function image4m({ seed = 1, sectors = SECTORS, table = [['uboot', 2048, 18431]], idb = 'RKNS', ...f } = {}) {
+    const b = new Uint8Array(sectors * 512).fill(seed);
+    b.set(gpt(table), 0); b.fill(0, 34 * 512, 64 * 512); b.set(enc.encode(idb), 64 * 512); b.set(fit4m(f), 2048 * 512);
+    return b;
+  }
+  const WINDOWS = [['uboot', 2048, 133119], ['EFI system partition', 133120, 333823], ['Basic data partition', 333824, 121108479]];
+  // The saved settings: a volume with gEfiSystemNvDataFvGuid, 0x30000 bytes.
+  function store() {
+    const b = new Uint8Array(0x30000).fill(0x42);
+    b.set([0x8d, 0x2b, 0xf1, 0xff, 0x96, 0x76, 0x8b, 0x4c, 0xa9, 0x85, 0x27, 0x47, 0x07, 0x5b, 0x4f, 0x50], 16);
+    b.set([0, 0, 3, 0], 32); b.set(enc.encode('_FVH'), 0x28);
+    return b;
+  }
+  // The first 16 MiB of the board's eMMC: older firmware, the Windows table, the settings.
+  function emmc4m({ table = WINDOWS, settings = store(), ...o } = {}) {
+    const d = new Uint8Array(16 * MIB).fill(0x77);
+    d.set(image4m({ seed: 9, ...o }), 0); d.set(gpt(table), 0);
+    if (settings) d.set(settings, 15872 * 512);
+    return d;
+  }
+  // A board that holds `disk`. `spoil`(disk) runs after each write; `reads` false: rl fails.
+  function board4m(disk, { size = 121110528, spoil = () => {}, reads = true } = {}) {
+    const f = fakes(), run = f.rk.run;
+    f.rk.run = async (args) => {
+      const r = await run(args);
+      if (args[0] === 'rfi') return size ? { exitCode: 0, lines: ['Flash Info:', '\tFlash Size: 59136 MB\r', `\tFlash Size: ${size} Sectors\r`] } : { exitCode: 1, lines: [] };
+      if (args[0] === 'wl') { disk.set(await bytes(f.mounted[args[2].split('/').pop()]), args[1] * 512); spoil(disk); }
+      return { ...r, lines: [] };
+    };
+    f.rk.readLba = async (lba, n) => { f.calls.push(`rl ${lba} ${n}`); return reads ? disk.slice(lba * 512, (lba + n) * 512) : null; };
+    return f;
+  }
+  async function write(f, target, img) {
+    const blob = new Blob([img]);
+    const tg = { ...target, size: blob.size, sha256: await sha256(blob), version: 'v1.2' };
+    return runFlash({ ...f, wait: async () => {}, fetchBlob: async (u) => (u.includes('loader') ? new Blob([new Uint8Array(1000)]) : blob), board: m4, target: tg });
+  }
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const wrote = (f) => f.calls.filter((c) => c.startsWith('wl')).map((c) => +c.split(' ')[1]);
+  const noWrite = (f) => wrote(f).length === 0 && !f.calls.includes('rd');
+
+  ok(m4.usb.productId === 0x350b && m4.loader === 'rk3588_spl_loader_v1.16.113.bin', '4M: RK3588 loader and USB ID 2207:350b');
+  const next = image4m({ seed: 2 });
+  {
+    const disk = emmc4m(), before = disk.slice(), f = board4m(disk);
+    await write(f, keep, next);
+    ok(wrote(f).join() === '34' && f.mounted['firmware.img'].size === (SECTORS - 34) * 512, '4M keep the partition table: one wl, sector 34 to the end of the image');
+    ok(same(disk.subarray(0, 34 * 512), before.subarray(0, 34 * 512)), '4M keep: sectors 0 to 33, the partition table, are unchanged');
+    ok(same(disk.subarray(34 * 512, SECTORS * 512), next.subarray(34 * 512)), '4M keep: the new firmware is on the eMMC');
+    ok(same(disk.subarray(SECTORS * 512), before.subarray(SECTORS * 512)), '4M keep: everything behind the image, the UEFI settings with it, is unchanged');
+    ok(f.calls.indexOf('rl 0 34') < f.calls.indexOf('wl 34 /m/firmware.img/firmware.img') && f.calls.lastIndexOf('rd') > f.calls.findLastIndex((c) => c.startsWith('rl')), '4M keep: the table is read before, the image after the write, then rd');
+  }
+  {
+    const disk = emmc4m(), f = board4m(disk);
+    await write(f, whole, next);
+    ok(wrote(f).join() === '0' && same(disk.subarray(0, SECTORS * 512), next) && same(disk.subarray(15872 * 512, 16256 * 512), store()), '4M whole image: sector 0 to the end of the image, the settings behind it stay');
+    const g = board4m(new Uint8Array(16 * MIB));
+    await write(g, whole, next);
+    ok(wrote(g).join() === '0', '4M whole image: written to an empty eMMC');
+  }
+  {
+    // An image that reaches past the settings is written around them.
+    const big = image4m({ seed: 2, sectors: 17000 }), disk = emmc4m(), f = board4m(disk);
+    await write(f, keep, big);
+    ok(wrote(f).join() === '16256,34' && same(disk.subarray(15872 * 512, 16256 * 512), store()) && f.mounted['firmware.img'].size === (15872 - 34) * 512, '4M keep: an image that reaches the settings is written around them');
+  }
+  // The image: refused before the loader is sent.
+  for (const [name, img, why] of [
+    ['another board', image4m({ device: 'rock-5b' }), /built for "rock-5b", not for "tspi-4m"/],
+    ['no idblock', image4m({ idb: 'XXXX' }), /no boot loader/],
+    ['no UEFI firmware', image4m({ edk2: 'other' }), /no UEFI firmware/],
+    ['settings elsewhere', image4m({ nvAt: 0x6b0000 }), /puts the UEFI settings at byte/],
+    ['cut short', image4m({ sectors: 13000 }), /cut short/],
+    ['from sector 34', image4m().slice(34 * 512), /no valid GPT/],
+    ['uboot elsewhere', image4m({ table: [['uboot', 4096, 18431]] }), /no "uboot" partition/],
+  ]) for (const tg of [keep, whole]) {
+    const f = board4m(emmc4m());
+    await throws(() => write(f, tg, img), why, `4M ${tg.id}, image with ${name}`);
+    ok(noWrite(f) && !f.calls.some((c) => c.startsWith('db')), `4M ${tg.id}, image with ${name}: nothing is sent to the board`);
+  }
+  // The eMMC: "keep the partition table" is refused before anything is written.
+  const broken = gpt(WINDOWS); broken[1024 + 40] ^= 1;
+  const damaged = emmc4m(); damaged.set(broken, 0);
+  for (const [name, disk, why] of [
+    ['empty', new Uint8Array(16 * MIB), /no valid GPT/],
+    ['a damaged table', damaged, /no valid GPT/],
+    ['the stock table', emmc4m({ table: [['uboot', 16384, 24575], ['rootfs', 32768, 262144]], settings: null }), /no "uboot" partition/],
+    ['a small uboot partition', emmc4m({ table: [['uboot', 2048, 10000]] }), /no "uboot" partition/],
+    ['the firmware of another board', emmc4m({ device: 'rock-5b' }), /built for "rock-5b"/],
+    ['no firmware and no settings', emmc4m({ idb: 'XXXX', settings: null }), /no boot loader/],
+    ['a partition in the way', emmc4m({ table: [...WINDOWS, ['x', 40, 1000]] }), /partition x on the eMMC, sectors 40 to 1000/],
+  ]) {
+    const f = board4m(disk), before = disk.slice();
+    await throws(() => write(f, keep, next), why, `4M keep, eMMC with ${name}`);
+    ok(noWrite(f) && same(disk, before), `4M keep, eMMC with ${name}: nothing is written`);
+  }
+  {
+    const disk = emmc4m({ idb: 'XXXX' }), f = board4m(disk);
+    disk.fill(0, 2048 * 512, 2100 * 512);
+    await write(f, keep, next);
+    ok(wrote(f).join() === '34' && same(disk.subarray(34 * 512, SECTORS * 512), next.subarray(34 * 512)), '4M keep: a write that broke off can be repeated');
+  }
+  {
+    const f = board4m(emmc4m(), { size: 0 });
+    await throws(() => write(f, whole, next), /does not report the size/, '4M: a loader that does not answer');
+    ok(noWrite(f), '4M: a loader that does not answer: nothing is written');
+    const g = board4m(emmc4m(), { reads: false });
+    await throws(() => write(g, keep, next), /Sector 0 of the board could not be read.*Nothing was written/, '4M: an eMMC that cannot be read');
+    ok(noWrite(g), '4M: an eMMC that cannot be read: nothing is written');
+    const h = board4m(emmc4m(), { spoil: (d) => { d[5000 * 512 + 7] ^= 1; } });
+    await throws(() => write(h, keep, next), /Sector 5000 does not read back/, '4M: a write that does not read back');
+    ok(!h.calls.includes('rd'), '4M: a write that does not read back: the board is not restarted');
+  }
+  {
+    const f = board4m(emmc4m()), file = new File([new Uint8Array(1024)], 'mine.img');
+    await runFlash({ ...f, fetchBlob, board: m4, target: customTarget(file) });
+    ok(wrote(f).join() === '0' && !f.calls.some((c) => c.startsWith('rl')), '4M: a file from the computer is written as it is');
+  }
+  setLang('zh', false);
+  await throws(() => write(board4m(new Uint8Array(16 * MIB)), keep, next), /^这个 eMMC 没有用此固件的完整镜像装过。没有有效的 GPT 分区表。.*未写入任何内容。$/, 'Chinese: 4M, an empty eMMC');
+  setLang('en', false);
 }
 // Chinese
 {

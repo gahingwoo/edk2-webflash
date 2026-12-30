@@ -20,6 +20,7 @@
 
 let mod = null;
 let mountSeq = 0;
+let lines = null;  // what the running command prints
 
 function reply(id, data) {
   self.postMessage({ id, type: 'ok', data });
@@ -86,6 +87,7 @@ self.addEventListener('message', async ({ data: msg }) => {
             if (text === lastProgressLine) return;
             lastProgressLine = text;
           }
+          lines?.push(text);
           emit('stdout', text);
         }
 
@@ -122,8 +124,24 @@ self.addEventListener('message', async ({ data: msg }) => {
 
       case 'run': {
         if (!mod) throw new Error('Worker not initialized');
+        lines = [];
         const exitCode = Number((await callMain(params.args)) ?? 0);
-        reply(id, { exitCode });
+        reply(id, { exitCode, lines });
+        break;
+      }
+
+      // Sectors of the board's storage as bytes, or null when the read failed.
+      case 'readLba': {
+        if (!mod) throw new Error('Worker not initialized');
+        const { lba, sectors } = params;
+        const file = '/tmp/read.bin';
+        const exitCode = Number((await callMain(['rl', lba, sectors, file])) ?? 0);
+        let bytes = null;
+        try {
+          if (exitCode === 0) bytes = mod.FS.readFile(file);
+          mod.FS.unlink(file);
+        } catch (_) { /* no file: the read did not start */ }
+        reply(id, bytes?.length === sectors * 512 ? bytes : null);
         break;
       }
 

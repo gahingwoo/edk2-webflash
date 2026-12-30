@@ -34,3 +34,8 @@ reason = "offered by the web page, see src/boards.js"
 rule = "binary"
 path = "rk3576_spl_loader.bin"
 reason = "offered by the web page, see src/boards.js"
+
+[[allow]]
+rule = "binary"
+path = "rk3588_spl_loader_v1.16.113.bin"
+reason = "offered by the web page, see src/boards.js"

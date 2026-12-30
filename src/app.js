@@ -110,7 +110,7 @@ function renderNotices() {
 
 // ── Step 1: board ──────────────────────────────────────────────────────────
 // The boards as radios with a line under each, in Maskrom Studio's order.
-const BOARD_ORDER = ['tspi3m', 'tspi1m', 'cm5io', 'rock4d'];
+const BOARD_ORDER = ['tspi3m', 'tspi1m', 'tspi4m', 'cm5io', 'rock4d'];
 function renderBoards() {
   const order = (b) => { const i = BOARD_ORDER.indexOf(b.id); return i < 0 ? BOARD_ORDER.length : i; };
   $('board-radios').innerHTML = [...BOARDS].sort((a, b) => order(a) - order(b)).map((b) => {
@@ -130,7 +130,7 @@ function renderBoards() {
   const own = BOARDS.filter((b) => b.source).map((b) => {
     const r = boardRelease(b);
     return ' ' + (r ? t('board.note.other', { board: esc(b.name), repo: esc(b.source.name), link: releaseLink(r) })
-      : t('board.note.otherLatest', { board: esc(b.name), link: `<a href="https://github.com/${esc(b.source.repo)}/releases">${esc(b.source.name)}</a>` }));
+      : t('board.note.otherLatest', { board: esc(b.name), link: `<a href="https://github.com/${esc(b.source.repo)}/${b.source.releases || 'releases'}">${esc(b.source.name)}</a>` }));
   }).join('');
   $('release-note').innerHTML += own;
 }
@@ -274,7 +274,7 @@ function renderReview() {
   const v = tg.version || (tg.image ? stableVersionOf(b) : null);
   const what = tg.image && v ? `${tr(tg.label)} ${v}` : tr(tg.label);
   const size = tg.blob ? `${(tg.blob.size / 1048576).toFixed(1)} MiB`
-    : tg.slice ? t('review.size.part', { mib: ((tg.slice[1] - tg.slice[0]) / 1048576).toFixed(1) }) : t('review.size.whole');
+    : tg.slice ? t('review.size.part', { mib: (((tg.slice[1] ?? tg.size) - tg.slice[0]) / 1048576).toFixed(1) }) : t('review.size.whole');
   const own = tg.image ? boardRelease(b) : null;
   const info = tg.image && !b.source ? channelInfo(tg.channel || 'stable') : null;
   let source = '';
@@ -293,7 +293,7 @@ function renderReview() {
   $('erase-alert').innerHTML = alertHtml('warning', t('review.replaces'), `<p>${esc(tr(tg.erases))}</p>`);
   $('maskrom-steps').innerHTML = b.maskrom.map((s) => `<li>${esc(tr(s))}</li>`).join('');
   const link = (b.maskromNote ? esc(tr(b.maskromNote)) + ' ' : '')
-    + (b.maskromLink ? `<a href="${esc(b.maskromLink.href)}" target="_blank" rel="noopener">${esc(tr(b.maskromLink.text))}</a>. ` : '');
+    + (b.maskromLink ? `<a href="${esc(tr(b.maskromLink.href))}" target="_blank" rel="noopener">${esc(tr(b.maskromLink.text))}</a>. ` : '');
   $('maskrom-more').innerHTML = link + t('maskrom.more', {
     docs: `<a href="https://edk2-rk3576.gahingwoo.com/flash.html">${esc(t('maskrom.docs'))}</a>`,
   });
@@ -339,7 +339,7 @@ function onStdout(text) {
   text = text.replace(ANSI, '');
   if (!text.trim()) return;
   log(text);
-  const m = text.match(/\((\d+)%\)/);
+  const m = text.match(/Write LBA from file \((\d+)%\)/);
   if (m) setProgress(+m[1]);
 }
 
