@@ -7,7 +7,7 @@
 <script type="module">
 // The same URLs as the page's imports, so the modules share one i18n.js.
 import { BOARDS, boardById, customTarget, channelImage, withImage } from '../src/boards.js?v=WASM_HASH';
-import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, accessDenied } from '../src/flash.js?v=WASM_HASH';
+import { prepare, runFlash, checkSettingsSlot, checkDownload, usbFilter, isWindows, isLinux, accessDenied } from '../src/flash.js?v=WASM_HASH';
 import { setLang, t, tr } from '../src/i18n.js?v=WASM_HASH';
 setLang('en', false);
 
@@ -174,6 +174,17 @@ await throws(() => prepare(cm5, cm5.targets[0], new Blob([])), /empty/, 'an empt
   ok(accessDenied(dom('SecurityError', 'Access denied.')) && accessDenied(dom('NetworkError', 'Unable to claim interface.')), 'open() refused: access denied');
   ok(accessDenied(new Error('SecurityError: Access denied.')) && accessDenied(new Error('LIBUSB_ERROR_ACCESS')), 'access denied from the worker, as text');
   const win = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, linux = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' };
+  ok(isLinux(linux) && !isLinux(win) && !isLinux({ userAgent: 'Mozilla/5.0 (Linux; Android 15)' }), 'Linux is recognised, Android is not');
+  // Listed by the browser, but not to be opened: the loader fails, and that is the reason given.
+  for (const refuse of [true, false]) {
+    const g = fakes({ dbExit: -1 }), did = [];
+    g.usb = { requestDevice: async (o) => ({ serialNumber: '', productId: o.filters[0].productId, productName: '',
+      open: async () => { did.push('open'); if (refuse) throw dom('SecurityError', 'Access denied.'); }, close: async () => { did.push('close'); } }) };
+    let err = null;
+    try { await runFlash({ ...g, fetchBlob, board: cm5, target: cm5.targets[0], nav: linux }); } catch (e) { err = e; }
+    ok(accessDenied(err) === refuse && did.join() === (refuse ? 'open' : 'open,close') && !g.calls.some((c) => c.startsWith('wl')),
+      refuse ? 'a board that cannot be opened: the permission is the reason' : 'a loader that fails for another reason keeps its message');
+  }
   const f = fakes();
   let fetched = 0;
   await throws(() => runFlash({ ...f, fetchBlob: async (u) => { fetched++; return fetchBlob(u); }, board: cm5, target: cm5.targets[0], nav: win }), /not supported on Windows/, 'a write on Windows is refused');

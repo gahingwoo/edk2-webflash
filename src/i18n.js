@@ -87,6 +87,7 @@ const M = {
   'win.driver': ["If you replaced the board's driver, go back to Rockchip's: in Device Manager, uninstall the board (USB ID 2207) with the box that deletes the driver ticked, unplug it, then install Rockchip's DriverAssistant.",
     '如果换过这块开发板的驱动，请换回瑞芯微官方驱动：在设备管理器里卸载该设备（USB ID 2207），勾选删除驱动程序，拔下开发板，再安装瑞芯微的 DriverAssistant。'],
   'run.denied': ['The browser could not open the board. Nothing was written.', '浏览器无法打开开发板。未写入任何内容。'],
+  'run.denied.linux': ['The browser may not open the board. Nothing was written. Chromium from Snap: run "sudo snap connect chromium:raw-usb" once, then close the browser and open it again. Another browser: Linux needs a udev rule that lets your user open USB devices with the vendor ID 2207.', '浏览器没有权限打开开发板。未写入任何内容。Snap 版 Chromium：运行一次“sudo snap connect chromium:raw-usb”，再关闭并重新打开浏览器。其他浏览器：Linux 需要一条 udev 规则，允许你的用户打开供应商 ID 为 2207 的 USB 设备。'],
   'maskrom.docs': ['flashing instructions', '刷写说明'],
   'ack.custom': ['This file is an image for this board and this storage.', '这个文件是为这块开发板和这个存储制作的镜像。'],
   'ack.ci': ['I understand that this CI build has not been tested on a board and may not work.', '我知道这个 CI 构建未在开发板上验证，可能无法正常工作。'],

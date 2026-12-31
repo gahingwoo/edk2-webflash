@@ -1,7 +1,7 @@
 // The page: a three-step PatternFly wizard around runFlash() in flash.js.
 import { createFlashWorker } from './proxy.js?v=WASM_HASH';
 import { BOARDS, boardById, customTarget, channelImage, withImage } from './boards.js?v=WASM_HASH';
-import { runFlash, isWindows, accessDenied } from './flash.js?v=WASM_HASH';
+import { runFlash, isWindows, isLinux, accessDenied } from './flash.js?v=WASM_HASH';
 import { t, tr, getLang, setLang, locale, applyStatic } from './i18n.js?v=WASM_HASH';
 
 const WORKER_URL = new URL('./worker.js?v=WASM_HASH', import.meta.url).href;
@@ -405,7 +405,7 @@ async function start() {
   } catch (err) {
     const cancelled = err && err.name === 'NotFoundError';
     const denied = accessDenied(err);
-    const message = cancelled ? t('run.noDevice.body') : denied ? t('run.denied') : (err.message || String(err));
+    const message = cancelled ? t('run.noDevice.body') : denied ? t(isLinux(navigator) ? 'run.denied.linux' : 'run.denied') : (err.message || String(err));
     setProgress(null, t('run.stopped'));
     $('run-alert').innerHTML = alertHtml(cancelled ? 'info' : 'danger', cancelled ? t('run.noDevice') : t('run.failed'), `<p>${esc(message)}</p>`);
     log('\n' + message, 'err');

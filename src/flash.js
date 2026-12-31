@@ -39,6 +39,10 @@ export function isWindows(nav = globalThis.navigator) {
   return nav?.userAgentData?.platform === 'Windows' || /Windows/.test(nav?.userAgent || '');
 }
 
+export function isLinux(nav) {
+  return nav?.userAgentData?.platform === 'Linux' || (/Linux/.test(nav?.userAgent || '') && !/Android/.test(nav?.userAgent || ''));
+}
+
 export function accessDenied(err) {
   return err?.name === 'SecurityError' || err?.name === 'NetworkError'
     || /access denied|unable to claim|claim interface|LIBUSB_ERROR_ACCESS/i.test(err?.message || '');
@@ -224,7 +228,15 @@ export async function runFlash({ rk, usb, fetchBlob, board, target, ui, nav, wai
       ui.status(t('status.loader'));
       ui.log('\n$ rkdeveloptool db loader.bin');
       const db = await rk.run(['db', loaderMount.path]);
-      if (db.exitCode !== 0) throw new Error(t('flash.db', { code: db.exitCode }));
+      if (db.exitCode !== 0) {
+        // The browser lists a board that it may not open, and rkdeveloptool
+        // then says that there is none. open() gives the real reason.
+        if (device.open) {
+          await device.open();
+          await device.close();
+        }
+        throw new Error(t('flash.db', { code: db.exitCode }));
+      }
 
       // The board re-enumerates under the loader. WebUSB drops the old handle,
       // and a new requestDevice() needs a new click.
