@@ -1,5 +1,5 @@
 // English and Simplified Chinese. The language is localStorage.lang ("en" or
-// "zh") when the masthead button has set it, else the browser's.
+// "zh") when the masthead menu has set it, else the browser's.
 //
 //   t(key, vars)  a message below, with {name} replaced from vars
 //   L(en, zh)     a text with both languages, for boards.js
@@ -12,7 +12,6 @@ const M = {
   'page.maskrom': ['Maskrom Studio', 'Maskrom Studio'],
   'page.maskrom.title': ['Desktop app for Windows, macOS and Linux', '桌面版，支持 Windows、macOS 和 Linux'],
   'page.releases': ['Releases', '发布'],
-  'page.lang': ['English', '简体中文'],
   'page.lang.aria': ['Display language', '显示语言'],
   'page.theme.aria': ['Toggle light and dark theme', '切换浅色和深色主题'],
   'step.board': ['Board', '开发板'],
