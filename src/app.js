@@ -450,13 +450,50 @@ $('back').addEventListener('click', () => goTo(state.step - 1));
 $('next').addEventListener('click', () => { if (state.step === 2) start(); else goTo(state.step + 1); });
 $('ack').addEventListener('change', render);
 $('ci-ack').addEventListener('change', render);
-$('lang-toggle').addEventListener('click', () => {
-  setLang(getLang() === 'zh' ? 'en' : 'zh');
-  applyStatic();
-  renderNotices();
-  renderBoards();
-  render();
+// The language, as in Maskrom Studio: a menu that names the current one, each in its own language.
+const langOptions = [...document.querySelectorAll('#lang-list [data-lang]')];
+function renderLang() {
+  const now = langOptions.find((o) => o.dataset.lang === getLang());
+  $('lang-name').textContent = now.textContent;
+  $('lang-name').lang = now.lang;
+  $('lang-toggle').setAttribute('aria-label', `${t('page.lang.aria')}: ${now.textContent}`);
+  for (const o of langOptions) {
+    o.classList.toggle('pf-m-selected', o === now);
+    o.setAttribute('aria-selected', String(o === now));
+    o.querySelector('.pf-v6-c-menu__item-select-icon').hidden = o !== now;
+  }
+}
+function openLang(open, focusToggle = false) {
+  $('lang-panel').hidden = !open;
+  $('lang-toggle').classList.toggle('pf-m-expanded', open);
+  $('lang-toggle').setAttribute('aria-expanded', String(open));
+  if (open) langOptions.find((o) => o.dataset.lang === getLang()).focus();
+  else if (focusToggle) $('lang-toggle').focus();
+}
+$('lang-toggle').addEventListener('click', () => openLang($('lang-panel').hidden));
+$('lang-toggle').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); openLang(true); }
 });
+$('lang-list').addEventListener('keydown', (e) => {
+  const at = langOptions.indexOf(document.activeElement), last = langOptions.length - 1;
+  const to = { ArrowDown: at === last ? 0 : at + 1, ArrowUp: at <= 0 ? last : at - 1, Home: 0, End: last }[e.key];
+  if (to !== undefined) { e.preventDefault(); langOptions[to].focus(); }
+});
+$('lang-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('lang-panel').hidden) { e.preventDefault(); openLang(false, true); } });
+$('lang-menu').addEventListener('focusout', (e) => { if (e.relatedTarget && !$('lang-menu').contains(e.relatedTarget)) openLang(false); });
+document.addEventListener('pointerdown', (e) => { if (!$('lang-menu').contains(e.target)) openLang(false); });
+for (const o of langOptions) {
+  o.addEventListener('click', () => {
+    openLang(false, true);
+    if (o.dataset.lang === getLang()) return;
+    setLang(o.dataset.lang);
+    applyStatic();
+    renderLang();
+    renderNotices();
+    renderBoards();
+    render();
+  });
+}
 
 function render() {
   document.querySelectorAll('.step').forEach((el) => { el.hidden = +el.dataset.step !== state.step; });
@@ -500,6 +537,7 @@ function render() {
 
 // ── Start ──────────────────────────────────────────────────────────────────
 applyStatic();
+renderLang();
 renderBoards();
 render();
 

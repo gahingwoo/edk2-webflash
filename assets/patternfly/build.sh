@@ -16,7 +16,7 @@ VERSION=$(grep -o '"version": *"[^"]*"' "$PKG/package.json" | cut -d'"' -f4)
            Card/card Radio/radio Check/check Form/form HelperText/helper-text \
            Alert/alert Progress/progress DescriptionList/description-list List/list \
            ExpandableSection/expandable-section CodeBlock/code-block ActionList/action-list \
-           ToggleGroup/toggle-group; do
+           ToggleGroup/toggle-group MenuToggle/menu-toggle Menu/menu; do
     cat "$PKG/components/$c.css"
   done
   for l in Stack/stack; do cat "$PKG/layouts/$l.css"; done

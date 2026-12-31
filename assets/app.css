@@ -14,12 +14,14 @@ html, body { height: 100%; }
 .masthead-link { display: none; }
 @media (min-width: 48rem) { .masthead-link { display: inline-flex; } }
 .pf-v6-c-masthead .pf-v6-c-button__text { white-space: nowrap; }
-/* At phone width the language button keeps only its globe, so the theme
-   toggle stays on the masthead's one line; its label stays as aria-label. */
+/* The language menu hangs under its button, at the button's far end. */
+.lang-menu { position: relative; }
+.lang-menu > .pf-v6-c-menu { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: var(--pf-t--global--z-index--md); min-width: 100%; width: max-content; }
+/* At phone width the language button keeps only its globe and arrow, so the
+   theme toggle stays on the masthead's one line; its label stays as aria-label. */
 @media (max-width: 30rem) {
   .pf-v6-c-masthead__content.masthead-actions { flex-wrap: nowrap; gap: 0; }
-  #lang-toggle .pf-v6-c-button__text { display: none; }
-  #lang-toggle .pf-v6-c-button__icon { margin-inline-end: 0; }
+  #lang-name { display: none; }
 }
 /* Theme toggle: the moon in light, the sun in dark. */
 .theme-toggle .icon-sun { display: none; }
